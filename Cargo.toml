@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/gotg-core", "crates/gotg-protocol", "crates/gotg-cli", "crates/gotg-server"]
+members = ["crates/gotg-core", "crates/gotg-protocol", "crates/gotg-client", "crates/gotg-cli", "crates/gotg-server"]
 
 [workspace.package]
 edition = "2021"

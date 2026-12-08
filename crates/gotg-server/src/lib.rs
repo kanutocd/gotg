@@ -162,10 +162,7 @@ impl RoomManager {
             Some(board) => ServerEvent::View {
                 view: board.to_player_view(player),
             },
-            None if room.deployments[player_index].is_some() => ServerEvent::SetupAccepted,
-            None if room.deployments[index(player.opponent())].is_some() => {
-                ServerEvent::WaitingForOpponent
-            }
+            None if room.deployments[player_index].is_some() => ServerEvent::WaitingForOpponent,
             None => ServerEvent::DeploymentRequired,
         };
         Ok((player, generation, initial))
@@ -216,8 +213,8 @@ impl RoomManager {
                 room.deployments[index(player)] = Some(pieces);
                 if room.deployments.iter().any(Option::is_none) {
                     let mut events = [None, None];
-                    events[index(player)] = Some(vec![ServerEvent::SetupAccepted]);
-                    events[index(player.opponent())] = Some(vec![ServerEvent::WaitingForOpponent]);
+                    events[index(player)] = Some(vec![ServerEvent::WaitingForOpponent]);
+                    events[index(player.opponent())] = Some(vec![ServerEvent::DeploymentRequired]);
                     return Ok(events);
                 }
                 let mut occupied_ids = BTreeSet::new();
@@ -510,12 +507,12 @@ mod tests {
             .expect("white deployment");
         manager.send_events(&white.room_code, waiting);
         assert_eq!(
-            white_events.try_recv().expect("white ack"),
-            ServerEvent::SetupAccepted
+            white_events.try_recv().expect("white waits for opponent"),
+            ServerEvent::WaitingForOpponent
         );
         assert_eq!(
-            black_events.try_recv().expect("waiting notice"),
-            ServerEvent::WaitingForOpponent
+            black_events.try_recv().expect("black can deploy"),
+            ServerEvent::DeploymentRequired
         );
 
         let started = manager
@@ -617,8 +614,8 @@ mod tests {
             .expect("valid retry");
         manager.send_events(&white.room_code, events);
         assert_eq!(
-            receiver.try_recv().expect("setup accepted"),
-            ServerEvent::SetupAccepted
+            receiver.try_recv().expect("waiting for opponent"),
+            ServerEvent::WaitingForOpponent
         );
     }
 

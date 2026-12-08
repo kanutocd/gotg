@@ -301,11 +301,11 @@ mod tests {
         .await;
         assert_eq!(
             read_event(&mut white_socket).await.event,
-            ServerEvent::SetupAccepted
+            ServerEvent::WaitingForOpponent
         );
         assert_eq!(
             read_event(&mut black_socket).await.event,
-            ServerEvent::WaitingForOpponent
+            ServerEvent::DeploymentRequired
         );
         send_command(
             &mut black_socket,

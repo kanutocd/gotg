@@ -1,5 +1,7 @@
-use gotg_core::{
-    BoardState, ChallengeResult, GameState, Piece, PieceId, PlacedPiece, Player, Position,
+use gotg_client::ClientSession;
+use gotg_protocol::{
+    ChallengeResult, ClientCommand, DeploymentPiece, MaskedPiece, Piece, Player, PlayerView,
+    Position, ViewGameState,
 };
 use std::collections::BTreeSet;
 use std::io::{self, Write};
@@ -29,8 +31,8 @@ const ROSTER: [Piece; 21] = [
 ];
 
 fn main() {
-    let mut board = match setup_game() {
-        Ok(Some(board)) => board,
+    let mut session = match setup_game() {
+        Ok(Some(session)) => session,
         Ok(None) => return,
         Err(e) => {
             eprintln!("setup failed: {e}");
@@ -38,17 +40,19 @@ fn main() {
         }
     };
     loop {
-        let (turn, pending_draw) = match board.state() {
-            GameState::Finished(reason) => {
+        let Some(view) = session.view() else {
+            eprintln!("The game has no player view yet.");
+            break;
+        };
+        let (turn, pending_draw) = match &view.state {
+            ViewGameState::Finished(reason) => {
                 println!("Game over: {reason:?}");
                 break;
             }
-            GameState::InProgress {
-                turn, pending_draw, ..
-            } => (*turn, *pending_draw),
-            GameState::Setup => break,
+            ViewGameState::InProgress { turn, pending_draw } => (*turn, *pending_draw),
+            ViewGameState::Setup => break,
         };
-        let viewer = pending_draw.map(Player::opponent).unwrap_or(turn);
+        let viewer = view.viewer;
         clear_screen();
         print!("Pass the device to {viewer:?}, then press Enter...");
         if io::stdout().flush().is_err() {
@@ -59,7 +63,7 @@ fn main() {
             break;
         }
         clear_screen();
-        println!("{}", render(&board, viewer));
+        println!("{}", render(view));
         if let Some(offerer) = pending_draw {
             println!("{offerer:?} offered a draw. Enter 'a' to accept or 'r' to reject.");
         } else {
@@ -78,19 +82,19 @@ fn main() {
         }
         match input.trim() {
             "d" if pending_draw.is_none() => {
-                if let Err(e) = board.offer_draw(turn) {
+                if let Err(e) = session.dispatch(ClientCommand::OfferDraw) {
                     eprintln!("Draw offer rejected: {e}");
                 }
                 continue;
             }
             "a" if pending_draw.is_some() => {
-                if let Err(e) = board.respond_draw(viewer, true) {
+                if let Err(e) = session.dispatch(ClientCommand::RespondDraw { accept: true }) {
                     eprintln!("Draw response rejected: {e}");
                 }
                 continue;
             }
             "r" if pending_draw.is_some() => {
-                if let Err(e) = board.respond_draw(viewer, false) {
+                if let Err(e) = session.dispatch(ClientCommand::RespondDraw { accept: false }) {
                     eprintln!("Draw response rejected: {e}");
                 }
                 continue;
@@ -105,29 +109,29 @@ fn main() {
             eprintln!("Enter four coordinates: from-row from-col to-row to-col");
             continue;
         };
-        if let GameState::InProgress { turn, .. } = board.state().clone() {
-            match board.move_piece(turn, from, to) {
-                Ok(Some(ChallengeResult::AttackerWins)) => {
+        match session.dispatch(ClientCommand::Move { from, to }) {
+            Ok(outcome) => match outcome.challenge {
+                Some(ChallengeResult::AttackerWins) => {
                     println!("Challenge result: attacker wins.")
                 }
-                Ok(Some(ChallengeResult::DefenderWins)) => {
+                Some(ChallengeResult::DefenderWins) => {
                     println!("Challenge result: defender wins.")
                 }
-                Ok(Some(ChallengeResult::BothEliminated)) => {
+                Some(ChallengeResult::BothEliminated) => {
                     println!("Challenge result: both pieces are eliminated.")
                 }
-                Ok(None) => {}
-                Err(e) => eprintln!("Move rejected: {e}"),
-            }
+                None => {}
+            },
+            Err(e) => eprintln!("Move rejected: {e}"),
         }
     }
 }
 
-fn setup_game() -> io::Result<Option<BoardState>> {
+fn setup_game() -> io::Result<Option<ClientSession>> {
     let Some(first_player) = choose_first_player()? else {
         return Ok(None);
     };
-    let mut placements = Vec::with_capacity(42);
+    let mut armies = [Vec::with_capacity(21), Vec::with_capacity(21)];
     for player in [Player::White, Player::Black] {
         clear_screen();
         println!("Private deployment for {player:?}.");
@@ -165,9 +169,7 @@ fn setup_game() -> io::Result<Option<BoardState>> {
                 if !home_row || !occupied.insert(position) {
                     continue;
                 }
-                placements.push(PlacedPiece {
-                    id: PieceId((usize::from(player == Player::Black) * 21 + index) as u32),
-                    owner: player,
+                armies[usize::from(player == Player::Black)].push(DeploymentPiece {
                     piece: *piece,
                     position,
                 });
@@ -182,9 +184,9 @@ fn setup_game() -> io::Result<Option<BoardState>> {
             return Ok(None);
         }
     }
-    let board = BoardState::setup(placements, first_player)
+    let session = ClientSession::hot_seat(armies[0].clone(), armies[1].clone(), first_player)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-    Ok(Some(board))
+    Ok(Some(session))
 }
 
 fn choose_first_player() -> io::Result<Option<Player>> {
@@ -243,16 +245,21 @@ fn clear_screen() {
     print!("\x1b[2J\x1b[3J\x1b[H");
 }
 
-fn render(board: &BoardState, viewer: Player) -> String {
+fn render(view: &PlayerView) -> String {
     let mut output = String::new();
     output.push_str("    0 1 2 3 4 5 6 7 8\n");
     for row in (0..8).rev() {
         output.push_str(&format!("{row} "));
         for col in 0..9 {
-            let p = board.pieces().find(|p| p.position == Position { row, col });
+            let p = view
+                .pieces
+                .iter()
+                .find(|piece| piece.position == Position { row, col });
             match p {
-                Some(p) if p.owner == viewer => output.push_str(&format!("{:?} ", p.piece)),
-                Some(_) => output.push_str("?? "),
+                Some(piece) => match piece.piece {
+                    MaskedPiece::Visible(rank) => output.push_str(&format!("{rank:?} ")),
+                    MaskedPiece::Hidden { .. } => output.push_str("?? "),
+                },
                 None => output.push_str(". "),
             }
         }
@@ -261,43 +268,30 @@ fn render(board: &BoardState, viewer: Player) -> String {
     output
 }
 #[cfg(test)]
-fn demo_armies() -> Vec<PlacedPiece> {
-    let mut pieces = Vec::new();
-    for (side, owner) in [(0, Player::White), (1, Player::Black)] {
-        for (i, piece) in ROSTER.iter().enumerate() {
-            pieces.push(PlacedPiece {
-                id: PieceId((side * 21 + i) as u32),
-                owner,
-                piece: *piece,
-                position: Position {
-                    row: if side == 0 {
-                        (i / 7) as u8
-                    } else {
-                        5 + (i / 7) as u8
-                    },
-                    col: (i % 7) as u8,
-                },
-            })
-        }
-    }
-    pieces
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn board_display_shows_only_the_viewers_ranks() {
-        let board = BoardState::setup(demo_armies(), Player::White).expect("valid demo armies");
-        let white_view = render(&board, Player::White);
-        let black_view = render(&board, Player::Black);
+        let army = |white: bool| {
+            ROSTER
+                .iter()
+                .enumerate()
+                .map(|(i, piece)| DeploymentPiece {
+                    piece: *piece,
+                    position: Position {
+                        row: (if white { 0 } else { 5 }) + (i / 7) as u8,
+                        col: (i % 7) as u8,
+                    },
+                })
+                .collect()
+        };
+        let session =
+            ClientSession::hot_seat(army(true), army(false), Player::White).expect("valid armies");
+        let white_view = render(session.view().expect("white view"));
         assert!(white_view.contains("General5Star"));
         assert_eq!(white_view.matches("General4Star").count(), 1);
         assert_eq!(white_view.matches("??").count(), 21);
-        assert!(black_view.contains("General5Star"));
-        assert_eq!(black_view.matches("General4Star").count(), 1);
-        assert_eq!(black_view.matches("??").count(), 21);
         assert!(white_view.starts_with("    0 1 2 3 4 5 6 7 8"));
     }
 

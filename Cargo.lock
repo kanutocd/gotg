@@ -228,8 +228,18 @@ dependencies = [
 name = "gotg-cli"
 version = "0.1.0"
 dependencies = [
+ "gotg-client",
  "gotg-core",
  "gotg-protocol",
+]
+
+[[package]]
+name = "gotg-client"
+version = "0.1.0"
+dependencies = [
+ "gotg-core",
+ "gotg-protocol",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
