@@ -129,8 +129,17 @@ pub struct ViewPiece {
 pub struct PlayerView {
     pub version: u16,
     pub viewer: Player,
-    pub state: GameState,
+    pub state: ViewGameState,
     pub pieces: Vec<ViewPiece>,
+}
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum ViewGameState {
+    Setup,
+    InProgress {
+        turn: Player,
+        pending_draw: Option<Player>,
+    },
+    Finished(GameOverReason),
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum GameOverReason {
@@ -138,7 +147,7 @@ pub enum GameOverReason {
     FlagReachedEnd { winner: Player },
     Draw,
 }
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum GameState {
     Setup,
     InProgress {
@@ -176,7 +185,14 @@ pub enum GameError {
 }
 impl BoardState {
     pub fn setup(placements: Vec<PlacedPiece>, first: Player) -> Result<Self, GameError> {
-        let mut counts: BTreeMap<(Player, Piece), usize> = BTreeMap::new();
+        for player in [Player::White, Player::Black] {
+            let army: Vec<_> = placements
+                .iter()
+                .filter(|p| p.owner == player)
+                .map(|p| (p.piece, p.position))
+                .collect();
+            validate_deployment(player, &army)?;
+        }
         let mut ids = BTreeMap::new();
         let mut squares = std::collections::BTreeSet::new();
         for p in placements {
@@ -187,14 +203,6 @@ impl BoardState {
                 || ids.insert(p.id, p.clone()).is_some()
             {
                 return Err(GameError::InvalidSetupPosition);
-            }
-            *counts.entry((p.owner, p.piece)).or_default() += 1;
-        }
-        for player in [Player::White, Player::Black] {
-            for (piece, n) in roster() {
-                if counts.get(&(player, piece)).copied().unwrap_or(0) != n {
-                    return Err(GameError::InvalidRoster);
-                }
             }
         }
         Ok(Self {
@@ -216,7 +224,13 @@ impl BoardState {
         PlayerView {
             version: 1,
             viewer,
-            state: self.state.clone(),
+            state: match self.state {
+                GameState::Setup => ViewGameState::Setup,
+                GameState::InProgress {
+                    turn, pending_draw, ..
+                } => ViewGameState::InProgress { turn, pending_draw },
+                GameState::Finished(reason) => ViewGameState::Finished(reason),
+            },
             pieces: self
                 .pieces
                 .values()
@@ -378,6 +392,30 @@ impl BoardState {
             _ => Err(GameError::InvalidDrawResponse),
         }
     }
+}
+
+pub fn validate_deployment(player: Player, pieces: &[(Piece, Position)]) -> Result<(), GameError> {
+    if pieces.len() != 21 {
+        return Err(GameError::InvalidRoster);
+    }
+    let mut counts = BTreeMap::new();
+    let mut squares = std::collections::BTreeSet::new();
+    for (piece, position) in pieces {
+        if position.row >= ROWS
+            || position.col >= COLS
+            || !player.home(position.row)
+            || !squares.insert(*position)
+        {
+            return Err(GameError::InvalidSetupPosition);
+        }
+        *counts.entry(*piece).or_insert(0usize) += 1;
+    }
+    for (piece, expected) in roster() {
+        if counts.get(&piece).copied().unwrap_or(0) != expected {
+            return Err(GameError::InvalidRoster);
+        }
+    }
+    Ok(())
 }
 fn roster() -> [(Piece, usize); 15] {
     use Piece::*;
@@ -727,5 +765,18 @@ mod tests {
         assert!(board.offer_draw(Player::White).is_ok());
         assert!(board.respond_draw(Player::Black, true).is_ok());
         assert_eq!(board.state(), &GameState::Finished(GameOverReason::Draw));
+    }
+
+    #[test]
+    fn player_view_does_not_reveal_pending_flag_grace() {
+        let mut board = partial_board(&[(1, Player::White, Piece::Flag, 7, 0)], Player::Black);
+        let without_grace = board.to_player_view(Player::Black);
+        board.state = GameState::InProgress {
+            turn: Player::Black,
+            pending_draw: None,
+            flag_grace: Some(Player::White),
+        };
+        let with_grace = board.to_player_view(Player::Black);
+        assert_eq!(without_grace, with_grace);
     }
 }

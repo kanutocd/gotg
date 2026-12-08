@@ -1,12 +1,37 @@
-use gotg_core::{ChallengeResult, PieceId, Position};
-pub use gotg_core::{MaskedPiece, PlayerView, ViewPiece};
+pub use gotg_core::{
+    ChallengeResult, MaskedPiece, Piece, PieceId, Player, PlayerView, Position, ViewGameState,
+    ViewPiece,
+};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub const PROTOCOL_VERSION: u16 = 1;
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct DeploymentPiece {
+    pub piece: Piece,
+    pub position: Position,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CreateRoomRequest {
+    pub version: u16,
+    pub first_player: Player,
+}
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RoomCredentials {
+    pub version: u16,
+    pub room_code: String,
+    pub player: Player,
+    pub reconnect_token: String,
+}
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RoomListResponse {
+    pub version: u16,
+    pub room_codes: Vec<String>,
+}
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientCommand {
+    Deploy { pieces: Vec<DeploymentPiece> },
     Move { from: Position, to: Position },
     OfferDraw,
     RespondDraw { accept: bool },
@@ -19,6 +44,9 @@ pub struct ClientMessage {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerEvent {
+    DeploymentRequired,
+    SetupAccepted,
+    WaitingForOpponent,
     View {
         view: PlayerView,
     },
@@ -29,6 +57,19 @@ pub enum ServerEvent {
     Error {
         message: String,
     },
+}
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ServerMessage {
+    pub version: u16,
+    pub event: ServerEvent,
+}
+impl ServerMessage {
+    pub fn new(event: ServerEvent) -> Self {
+        Self {
+            version: PROTOCOL_VERSION,
+            event,
+        }
+    }
 }
 #[derive(Debug, Error)]
 pub enum ProtocolError {
@@ -139,5 +180,13 @@ mod tests {
             ClientMessage::decode(r#"{"version":999,"command":{"type":"offer_draw"}}"#),
             Err(ProtocolError::UnsupportedVersion(999))
         ));
+    }
+
+    #[test]
+    fn server_events_are_wrapped_in_a_versioned_envelope() {
+        let encoded = serde_json::to_value(ServerMessage::new(ServerEvent::DeploymentRequired))
+            .expect("serialize server message");
+        assert_eq!(encoded["version"], PROTOCOL_VERSION);
+        assert_eq!(encoded["event"]["type"], "deployment_required");
     }
 }
