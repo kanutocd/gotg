@@ -1,4 +1,6 @@
-use gotg_core::{BoardState, GameState, Piece, PieceId, PlacedPiece, Player, Position};
+use gotg_core::{
+    BoardState, ChallengeResult, GameState, Piece, PieceId, PlacedPiece, Player, Position,
+};
 use std::io::{self, Write};
 
 fn main() {
@@ -88,14 +90,25 @@ fn main() {
             continue;
         };
         if let GameState::InProgress { turn, .. } = board.state().clone() {
-            if let Err(e) = board.move_piece(turn, from, to) {
-                eprintln!("Move rejected: {e}");
+            match board.move_piece(turn, from, to) {
+                Ok(Some(ChallengeResult::AttackerWins)) => {
+                    println!("Challenge result: attacker wins.")
+                }
+                Ok(Some(ChallengeResult::DefenderWins)) => {
+                    println!("Challenge result: defender wins.")
+                }
+                Ok(Some(ChallengeResult::BothEliminated)) => {
+                    println!("Challenge result: both pieces are eliminated.")
+                }
+                Ok(None) => {}
+                Err(e) => eprintln!("Move rejected: {e}"),
             }
         }
     }
 }
 fn render(board: &BoardState, viewer: Player) -> String {
     let mut output = String::new();
+    output.push_str("    0 1 2 3 4 5 6 7 8\n");
     for row in (0..8).rev() {
         output.push_str(&format!("{row} "));
         for col in 0..9 {
@@ -153,4 +166,23 @@ fn demo_armies() -> Vec<PlacedPiece> {
         }
     }
     pieces
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn board_display_shows_only_the_viewers_ranks() {
+        let board = BoardState::setup(demo_armies(), Player::White).expect("valid demo armies");
+        let white_view = render(&board, Player::White);
+        let black_view = render(&board, Player::Black);
+        assert!(white_view.contains("General5Star"));
+        assert_eq!(white_view.matches("General4Star").count(), 1);
+        assert_eq!(white_view.matches("??").count(), 21);
+        assert!(black_view.contains("General5Star"));
+        assert_eq!(black_view.matches("General4Star").count(), 1);
+        assert_eq!(black_view.matches("??").count(), 21);
+        assert!(white_view.starts_with("    0 1 2 3 4 5 6 7 8"));
+    }
 }
