@@ -110,3 +110,10 @@ cargo test --workspace
 2. **Milestone 2 (`gotg-protocol`):** Define versioned JSON messages and `to_player_view` redaction tests proving enemy ranks cannot be inferred from serialized payloads.
 3. **Milestone 3 (`gotg-cli`):** Build a playable local 2-player hot-seat TUI with pass-the-screen masking between turns so rules can be playtested immediately.
 4. **Milestone 4 (`gotg-server`):** Add `axum` WebSocket multiplayer rooms, matchmaking codes, and reconnection tokens.
+
+## 7. Approved Follow-up UI Milestones
+These milestones are approved for implementation after Milestone 4.
+
+5. **UI-neutral client layer:** Extract client-side interaction state from terminal rendering so multiple frontends can use the same setup, move, challenge-result, turn, and draw flows. Consume `PlayerView` and protocol messages; do not give clients direct access to `BoardState` or duplicate game rules in a UI crate.
+6. **Full terminal UI (`gotg-cli`):** Build the hot-seat and, where practical, network terminal interface with Ratatui and Crossterm. Support private deployments, first-player choice, board navigation, moves, draw offers, challenge outcomes, and pass-the-device masking. Keep rank visibility scoped to the active local player.
+7. **Desktop or browser frontend:** Choose the target before implementation. Use `egui` for a native desktop application, or a browser frontend built with WebAssembly and `wasm-bindgen`. Both options must use the shared client/protocol layer and preserve the same fog-of-war rules. Keep framework-specific code outside `gotg-core` and `gotg-protocol`.
