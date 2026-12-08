@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#28241f" />
+    <title>Game of the Generals</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <header class="masthead">
+        <div>
+          <h1>Game of the Generals</h1>
+          <p>Salpakan · two-player hot-seat</p>
+        </div>
+        <span class="rule-note">The other army stays unknown.</span>
+      </header>
+      <section id="app" aria-live="polite" aria-busy="true">
+        <p class="loading">Preparing the board…</p>
+      </section>
+      <footer>
+        <span id="notice">Loading the game engine.</span>
+        <a href="../../../assets/pieces/ATTRIBUTION.md" target="_blank" rel="noreferrer">Piece artwork credits and license</a>
+      </footer>
+    </main>
+    <script type="module" src="./ui.js"></script>
+  </body>
+</html>

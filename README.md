@@ -10,6 +10,16 @@ cargo run -p gotg-cli
 
 The Ratatui hot-seat interface asks who moves first, then gives each player a private 21-piece deployment screen. During play, use the arrow keys to move the cursor, `Enter` to select a piece and destination, and `d` to offer a draw (`y`/`n` to respond). A private handoff screen appears between turns; press `Enter` when the next player is ready. Press `q` or `Esc` to leave.
 
+## Native desktop and browser clients
+
+Run the native egui client with:
+
+```sh
+cargo run -p gotg-desktop
+```
+
+Build the WebAssembly browser client with `crates/gotg-web/build.sh`, then serve `crates/gotg-web/web` over HTTP. The page uses `wasm-bindgen` output from `web/pkg` and its local `web/assets/pieces` artwork. See `assets/pieces/ATTRIBUTION.md` for the artwork authorship and CC BY-SA 4.0 terms; application code is MIT licensed.
+
 ## Run the multiplayer server
 
 ```sh

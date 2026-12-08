@@ -1,0 +1,10 @@
+[package]
+name = "gotg-desktop"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+egui_extras = { version = "0.38", default-features = false, features = ["svg"] }
+eframe = "0.38"
+gotg-client = { path = "../gotg-client" }
+gotg-protocol = { path = "../gotg-protocol" }

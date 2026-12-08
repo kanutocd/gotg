@@ -1,0 +1,105 @@
+import init, { WebGame } from "./pkg/gotg_web.js";
+
+const assets = "./assets/pieces/";
+const pieceFiles = {
+  General5Star: "001", General4Star: "002", General3Star: "003", General2Star: "004", General1Star: "005",
+  Colonel: "006", LtColonel: "007", Major: "008", Captain: "009", FirstLieutenant: "010",
+  SecondLieutenant: "011", Sergeant: "012", Private: "014", Flag: "flag", Spy: "spy",
+};
+const shortNames = {
+  General5Star: "G5", General4Star: "G4", General3Star: "G3", General2Star: "G2", General1Star: "G1",
+  Colonel: "COL", LtColonel: "LTC", Major: "MAJ", Captain: "CPT", FirstLieutenant: "1LT",
+  SecondLieutenant: "2LT", Sergeant: "SGT", Private: "PVT", Flag: "FLG", Spy: "SPY",
+};
+const app = document.querySelector("#app");
+const notice = document.querySelector("#notice");
+let selected = null;
+
+await init();
+const game = new WebGame();
+render();
+
+function state() { return JSON.parse(game.state_json()); }
+function fileFor(piece, owner) {
+  const code = pieceFiles[piece];
+  if (!code) return null;
+  const suffix = owner === "White" ? "W" : "B";
+  const known = new Set(["001W", "001B", "002W", "002B", "003W", "003B", "004W", "004B", "005W", "005B", "006B"]);
+  const name = `GotG-${code}${suffix}.svg`;
+  return known.has(`${code}${suffix}`) ? name : null;
+}
+function icon(piece, owner) {
+  const file = fileFor(piece, owner);
+  return file ? `<img src="${assets}${file}" alt="${owner} ${shortNames[piece] ?? "piece"}" />` : `<span class="piece-label">${shortNames[piece] ?? "piece"}</span>`;
+}
+function boardMarkup(view, deployment, cursor = null) {
+  const pieces = view ? view.pieces.map((item) => ({ ...item, visible: item.piece.visibility === "visible" ? item.piece.piece : null })) : deployment.map((item) => ({ ...item, owner: "self", visible: item.piece }));
+  let html = `<table class="board" aria-label="Game board"><thead><tr><th></th>${Array.from({ length: 9 }, (_, col) => `<th scope="col">${String.fromCharCode(65 + col)}</th>`).join("")}</tr></thead><tbody>`;
+  for (let row = 7; row >= 0; row--) {
+    html += `<tr><th scope="row">${row}</th>`;
+    for (let col = 0; col < 9; col++) {
+      const piece = pieces.find((item) => item.position.row === row && item.position.col === col);
+      const highlighted = (cursor && cursor.row === row && cursor.col === col) || (view && selected && selected.row === row && selected.col === col);
+      let content = "";
+      if (piece) content = piece.visible ? icon(piece.visible, piece.owner === "self" ? (view?.viewer ?? "White") : piece.owner) : `<span class="piece-label" aria-label="Hidden opposing piece">···</span>`;
+      const label = piece ? (piece.visible ? `${piece.owner} ${shortNames[piece.visible] ?? piece.visible}` : "Hidden opposing piece") : `Empty square ${String.fromCharCode(65 + col)}${row}`;
+      html += `<td><button class="square ${(row + col) % 2 ? "dark" : "light"}${highlighted ? " selected" : ""}" data-row="${row}" data-col="${col}" aria-pressed="${Boolean(highlighted)}" aria-label="${label}">${content}</button></td>`;
+    }
+    html += `</tr>`;
+  }
+  return `${html}</tbody></table>`;
+}
+function render() {
+  const current = state();
+  if (current.phase !== "playing") selected = null;
+  notice.textContent = current.notice;
+  app.setAttribute("aria-busy", "false");
+  if (current.phase === "setup") {
+    app.innerHTML = `<section class="setup"><h2>Set up a match</h2><p>Each player secretly places 21 pieces in their home rows. Pass the device between private deployment screens.</p><div class="controls"><label>First move<select id="first-player"><option>White</option><option>Black</option></select></label><button class="primary" id="start">Begin deployment</button></div></section>`;
+    app.querySelector("#start").addEventListener("click", () => { game.start(app.querySelector("#first-player").value); render(); });
+  } else if (current.phase === "handoff") {
+    app.innerHTML = `<section class="handoff"><h2>Pass the device to ${current.player}</h2><p>The board and ranks are covered until the next player is ready.</p><button class="primary" id="ready">Ready — reveal my view</button></section>`;
+    app.querySelector("#ready").addEventListener("click", () => { game.ready(); render(); });
+  } else if (current.phase === "deploy") {
+    app.innerHTML = `<section class="match"><div class="board-wrap">${boardMarkup(null, current.deployment)}</div><aside class="side-panel"><h2>${current.player} deployment</h2><p>Your layout stays private.</p><img class="piece-preview" src="${assets}GotG-${pieceFiles[current.next_piece] ?? "001"}${current.player === "White" ? "W" : "B"}.svg" alt="Current piece" onerror="this.hidden=true"/><p>Next: <strong>${current.next_piece ?? "Complete"}</strong></p><p>${current.placed} of 21 placed</p><p class="notice">Click an empty square in your three home rows.</p></aside></section>`;
+    app.querySelectorAll(".square").forEach((button) => button.addEventListener("click", () => { game.deploy(Number(button.dataset.row), Number(button.dataset.col)); render(); }));
+  } else {
+    const view = current.view;
+    if (current.phase === "finished") {
+      const result = view.state.Finished;
+      app.innerHTML = `<section class="handoff"><h2>Game over</h2><p>${escapeHtml(JSON.stringify(result))}</p><button class="primary" id="reveal">Reveal surviving pieces</button></section>`;
+      app.querySelector("#reveal").addEventListener("click", () => {
+        app.innerHTML = `<pre class="side-panel">${escapeHtml(JSON.stringify(view.pieces, null, 2))}</pre>`;
+      });
+      return;
+    }
+    const status = view.state.InProgress;
+    app.innerHTML = `<section class="match"><div class="board-wrap">${boardMarkup(view, [])}</div><aside class="side-panel"><h2>Your view: ${view.viewer}</h2><p>${status ? `${status.turn} to move` : "Game over"}</p><div class="controls">${status?.pending_draw ? `<button id="accept">Accept draw</button><button id="decline">Decline draw</button>` : `<button id="draw">Offer draw</button>`}</div><p class="notice">${escapeHtml(current.notice)}</p><p>Click one of your pieces, then an adjacent square.</p>${view.state.Finished ? `<strong>Result: ${JSON.stringify(view.state.Finished)}</strong>` : ""}</aside></section>`;
+    app.querySelectorAll(".square").forEach((button) => button.addEventListener("click", () => {
+      const row = Number(button.dataset.row), col = Number(button.dataset.col);
+      if (selected) {
+        const target = view.pieces.find((item) => item.position.row === row && item.position.col === col);
+        if (target?.owner === view.viewer) {
+          selected = null;
+          notice.textContent = "Your own piece occupies that square.";
+          return;
+        }
+        const from = selected;
+        selected = null;
+        game.move_piece(from.row, from.col, row, col);
+        render();
+        return;
+      }
+      const piece = view.pieces.find((item) => item.position.row === row && item.position.col === col);
+      if (piece && piece.owner === view.viewer && piece.piece.visibility === "visible" && status?.turn === view.viewer) {
+        selected = { row, col };
+        render();
+        notice.textContent = "Choose an adjacent destination.";
+      }
+    }));
+    app.querySelector("#draw")?.addEventListener("click", () => { game.offer_draw(); render(); });
+    app.querySelector("#accept")?.addEventListener("click", () => { game.respond_draw(true); render(); });
+    app.querySelector("#decline")?.addEventListener("click", () => { game.respond_draw(false); render(); });
+  }
+}
+function escapeHtml(text) { return String(text).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]); }

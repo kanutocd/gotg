@@ -1,0 +1,13 @@
+[package]
+name = "gotg-web"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+gotg-client = { path = "../gotg-client" }
+gotg-protocol = { path = "../gotg-protocol" }
+serde_json.workspace = true
+wasm-bindgen = "0.2.130"
