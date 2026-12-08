@@ -273,7 +273,9 @@ impl RoomManager {
                     ClientCommand::RespondDraw { accept } => {
                         board.respond_draw(player, accept).map(|()| None)
                     }
-                    ClientCommand::Deploy { .. } => unreachable!(),
+                    ClientCommand::Deploy { .. } => {
+                        return Ok(error_for(player, "deployment is already handled".into()));
+                    }
                 };
                 let result = match challenge {
                     Ok(result) => result,
