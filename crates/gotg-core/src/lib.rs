@@ -403,8 +403,81 @@ fn roster() -> [(Piece, usize); 15] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const ROSTER: [Piece; 21] = [
+        Piece::General5Star,
+        Piece::General4Star,
+        Piece::General3Star,
+        Piece::General2Star,
+        Piece::General1Star,
+        Piece::Colonel,
+        Piece::LtColonel,
+        Piece::Major,
+        Piece::Captain,
+        Piece::FirstLieutenant,
+        Piece::SecondLieutenant,
+        Piece::Sergeant,
+        Piece::Private,
+        Piece::Private,
+        Piece::Private,
+        Piece::Private,
+        Piece::Private,
+        Piece::Private,
+        Piece::Spy,
+        Piece::Spy,
+        Piece::Flag,
+    ];
+
+    fn full_setup() -> Vec<PlacedPiece> {
+        let mut pieces = Vec::new();
+        for (side, owner) in [(0, Player::White), (1, Player::Black)] {
+            for (index, piece) in ROSTER.iter().enumerate() {
+                pieces.push(PlacedPiece {
+                    id: PieceId((side * 21 + index) as u32),
+                    owner,
+                    piece: *piece,
+                    position: Position {
+                        row: if side == 0 {
+                            (index / 7) as u8
+                        } else {
+                            5 + (index / 7) as u8
+                        },
+                        col: (index % 7) as u8,
+                    },
+                });
+            }
+        }
+        pieces
+    }
+
+    fn position(row: u8, col: u8) -> Position {
+        Position { row, col }
+    }
+
+    fn partial_board(pieces: &[(u32, Player, Piece, u8, u8)], turn: Player) -> BoardState {
+        BoardState {
+            pieces: pieces
+                .iter()
+                .map(|(id, owner, piece, row, col)| {
+                    let placed = PlacedPiece {
+                        id: PieceId(*id),
+                        owner: *owner,
+                        piece: *piece,
+                        position: position(*row, *col),
+                    };
+                    (placed.id, placed)
+                })
+                .collect(),
+            state: GameState::InProgress {
+                turn,
+                pending_draw: None,
+                flag_grace: None,
+            },
+        }
+    }
+
     #[test]
-    fn combat_matrix_is_antisymmetric_except_flag_attack() {
+    fn every_combat_pair_matches_the_rules() {
         let kinds = [
             Piece::General5Star,
             Piece::General4Star,
@@ -425,29 +498,234 @@ mod tests {
         for a in kinds {
             for b in kinds {
                 let r = resolve_challenge(a, b);
-                let rev = resolve_challenge(b, a);
-                let inverse = match r {
-                    ChallengeResult::AttackerWins => ChallengeResult::DefenderWins,
-                    ChallengeResult::DefenderWins => ChallengeResult::AttackerWins,
-                    ChallengeResult::BothEliminated => ChallengeResult::BothEliminated,
+                let expected = match (a, b) {
+                    (Piece::Flag, Piece::Flag) => ChallengeResult::AttackerWins,
+                    (Piece::Flag, _) => ChallengeResult::DefenderWins,
+                    (_, Piece::Flag) => ChallengeResult::AttackerWins,
+                    (Piece::Spy, Piece::Spy) => ChallengeResult::BothEliminated,
+                    (Piece::Spy, Piece::Private) => ChallengeResult::DefenderWins,
+                    (Piece::Private, Piece::Spy) => ChallengeResult::AttackerWins,
+                    (Piece::Spy, _) => ChallengeResult::AttackerWins,
+                    (_, Piece::Spy) => ChallengeResult::DefenderWins,
+                    _ if a == b => ChallengeResult::BothEliminated,
+                    _ if a.order() > b.order() => ChallengeResult::AttackerWins,
+                    _ => ChallengeResult::DefenderWins,
                 };
-                if a == Piece::Flag && b == Piece::Flag {
-                    assert_eq!(r, ChallengeResult::AttackerWins);
-                } else {
-                    assert_eq!(rev, inverse, "combat mismatch for {a:?} versus {b:?}");
-                }
+                assert_eq!(r, expected, "combat mismatch for {a:?} versus {b:?}");
             }
         }
     }
+
     #[test]
-    fn flag_attacks_flag_and_private_beats_spy() {
+    fn setup_accepts_arbitrary_home_layout_and_rejects_invalid_rosters_or_squares() {
+        let setup = full_setup();
+        assert!(BoardState::setup(setup.clone(), Player::Black).is_ok());
+
+        let mut missing_piece = setup.clone();
+        missing_piece.pop();
         assert_eq!(
-            resolve_challenge(Piece::Flag, Piece::Flag),
-            ChallengeResult::AttackerWins
+            BoardState::setup(missing_piece, Player::White),
+            Err(GameError::InvalidRoster)
+        );
+
+        let mut duplicate_square = setup.clone();
+        duplicate_square[1].position = duplicate_square[0].position;
+        assert_eq!(
+            BoardState::setup(duplicate_square, Player::White),
+            Err(GameError::InvalidSetupPosition)
+        );
+
+        let mut wrong_zone = setup;
+        wrong_zone[0].position = position(3, 0);
+        assert_eq!(
+            BoardState::setup(wrong_zone, Player::White),
+            Err(GameError::InvalidSetupPosition)
+        );
+    }
+
+    #[test]
+    fn movement_checks_bounds_orthogonality_ownership_friendly_blocking_and_turns() {
+        let mut board = partial_board(
+            &[
+                (1, Player::White, Piece::Private, 0, 0),
+                (2, Player::White, Piece::Spy, 0, 1),
+                (3, Player::Black, Piece::Private, 7, 8),
+            ],
+            Player::White,
         );
         assert_eq!(
-            resolve_challenge(Piece::Private, Piece::Spy),
-            ChallengeResult::AttackerWins
+            board.move_piece(Player::White, position(0, 0), position(0, 1)),
+            Err(GameError::FriendlyOccupied)
         );
+        assert_eq!(
+            board.move_piece(Player::White, position(0, 0), position(2, 0)),
+            Err(GameError::IllegalMove)
+        );
+        assert_eq!(
+            board.move_piece(Player::White, position(0, 0), position(0, 9)),
+            Err(GameError::OutOfBounds)
+        );
+        assert_eq!(
+            board.move_piece(Player::Black, position(7, 8), position(7, 7)),
+            Err(GameError::NotYourTurn)
+        );
+        assert_eq!(
+            board.move_piece(Player::White, position(0, 0), position(1, 0)),
+            Ok(None)
+        );
+        assert!(matches!(
+            board.state(),
+            GameState::InProgress {
+                turn: Player::Black,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn challenge_applies_eliminations_and_flag_capture_ends_the_game() {
+        let mut attacker_wins = partial_board(
+            &[
+                (1, Player::White, Piece::General5Star, 2, 0),
+                (2, Player::Black, Piece::Private, 2, 1),
+            ],
+            Player::White,
+        );
+        assert_eq!(
+            attacker_wins.move_piece(Player::White, position(2, 0), position(2, 1)),
+            Ok(Some(ChallengeResult::AttackerWins))
+        );
+        assert_eq!(attacker_wins.pieces().count(), 1);
+
+        let mut split = partial_board(
+            &[
+                (1, Player::White, Piece::Spy, 2, 0),
+                (2, Player::Black, Piece::Spy, 2, 1),
+            ],
+            Player::White,
+        );
+        assert_eq!(
+            split.move_piece(Player::White, position(2, 0), position(2, 1)),
+            Ok(Some(ChallengeResult::BothEliminated))
+        );
+        assert_eq!(split.pieces().count(), 0);
+
+        let mut flag_captured = partial_board(
+            &[
+                (1, Player::White, Piece::General5Star, 2, 0),
+                (2, Player::Black, Piece::Flag, 2, 1),
+            ],
+            Player::White,
+        );
+        assert_eq!(
+            flag_captured.move_piece(Player::White, position(2, 0), position(2, 1)),
+            Ok(Some(ChallengeResult::AttackerWins))
+        );
+        assert_eq!(
+            flag_captured.state(),
+            &GameState::Finished(GameOverReason::FlagCaptured {
+                winner: Player::White
+            })
+        );
+    }
+
+    #[test]
+    fn flag_back_rank_wins_immediately_or_survives_one_opposing_turn() {
+        let mut clear_run = partial_board(
+            &[
+                (1, Player::White, Piece::Flag, 6, 0),
+                (2, Player::Black, Piece::Private, 7, 8),
+            ],
+            Player::White,
+        );
+        assert_eq!(
+            clear_run.move_piece(Player::White, position(6, 0), position(7, 0)),
+            Ok(None)
+        );
+        assert_eq!(
+            clear_run.state(),
+            &GameState::Finished(GameOverReason::FlagReachedEnd {
+                winner: Player::White
+            })
+        );
+
+        let mut grace = partial_board(
+            &[
+                (1, Player::White, Piece::Flag, 6, 0),
+                (2, Player::Black, Piece::Private, 7, 1),
+            ],
+            Player::White,
+        );
+        assert_eq!(
+            grace.move_piece(Player::White, position(6, 0), position(7, 0)),
+            Ok(None)
+        );
+        assert!(matches!(
+            grace.state(),
+            GameState::InProgress {
+                turn: Player::Black,
+                flag_grace: Some(Player::White),
+                ..
+            }
+        ));
+        assert_eq!(
+            grace.move_piece(Player::Black, position(7, 1), position(6, 1)),
+            Ok(None)
+        );
+        assert_eq!(
+            grace.state(),
+            &GameState::Finished(GameOverReason::FlagReachedEnd {
+                winner: Player::White
+            })
+        );
+
+        let mut challenged = partial_board(
+            &[
+                (1, Player::White, Piece::Flag, 7, 0),
+                (2, Player::Black, Piece::Private, 7, 1),
+            ],
+            Player::Black,
+        );
+        challenged.state = GameState::InProgress {
+            turn: Player::Black,
+            pending_draw: None,
+            flag_grace: Some(Player::White),
+        };
+        assert_eq!(
+            challenged.move_piece(Player::Black, position(7, 1), position(7, 0)),
+            Ok(Some(ChallengeResult::AttackerWins))
+        );
+        assert_eq!(
+            challenged.state(),
+            &GameState::Finished(GameOverReason::FlagCaptured {
+                winner: Player::Black
+            })
+        );
+    }
+
+    #[test]
+    fn draw_requires_opponent_acceptance_and_rejection_preserves_turn() {
+        let mut board = partial_board(&[], Player::Black);
+        assert!(board.offer_draw(Player::White).is_ok());
+        assert_eq!(
+            board.move_piece(Player::Black, position(0, 0), position(0, 1)),
+            Err(GameError::InvalidState)
+        );
+        assert_eq!(
+            board.respond_draw(Player::White, true),
+            Err(GameError::InvalidDrawResponse)
+        );
+        assert!(board.respond_draw(Player::White.opponent(), false).is_ok());
+        assert!(matches!(
+            board.state(),
+            GameState::InProgress {
+                turn: Player::Black,
+                pending_draw: None,
+                ..
+            }
+        ));
+        assert!(board.offer_draw(Player::White).is_ok());
+        assert!(board.respond_draw(Player::Black, true).is_ok());
+        assert_eq!(board.state(), &GameState::Finished(GameOverReason::Draw));
     }
 }
