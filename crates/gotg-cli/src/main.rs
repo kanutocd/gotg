@@ -1,10 +1,20 @@
-use gotg_client::ClientSession;
+use crossterm::event::{self, Event, KeyCode, KeyEventKind};
+use crossterm::execute;
+use crossterm::terminal::{
+    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
+};
+use gotg_client::{ClientSession, ClientStatus};
 use gotg_protocol::{
     ChallengeResult, ClientCommand, DeploymentPiece, MaskedPiece, Piece, Player, PlayerView,
     Position, ViewGameState,
 };
-use std::collections::BTreeSet;
-use std::io::{self, Write};
+use ratatui::backend::CrosstermBackend;
+use ratatui::layout::{Constraint, Direction, Layout};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
+use ratatui::{Frame, Terminal};
+use std::io::{self, Stdout};
 
 const ROSTER: [Piece; 21] = [
     Piece::General5Star,
@@ -30,281 +40,565 @@ const ROSTER: [Piece; 21] = [
     Piece::Flag,
 ];
 
-fn main() {
-    let mut session = match setup_game() {
-        Ok(Some(session)) => session,
-        Ok(None) => return,
-        Err(e) => {
-            eprintln!("setup failed: {e}");
-            return;
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Screen {
+    FirstTurn,
+    Deploy(Player),
+    Handoff(Player, bool),
+    Playing,
+    Finished,
+}
+
+struct App {
+    screen: Screen,
+    first_player: Player,
+    deployments: [Vec<DeploymentPiece>; 2],
+    session: Option<ClientSession>,
+    cursor: Position,
+    selected: Option<Position>,
+    notice: String,
+}
+
+impl App {
+    fn new() -> Self {
+        Self {
+            screen: Screen::FirstTurn,
+            first_player: Player::White,
+            deployments: [Vec::with_capacity(21), Vec::with_capacity(21)],
+            session: None,
+            cursor: Position { row: 1, col: 4 },
+            selected: None,
+            notice: "Choose who moves first with ←/→, then press Enter.".into(),
         }
-    };
-    loop {
-        let Some(view) = session.view() else {
-            eprintln!("The game has no player view yet.");
-            break;
-        };
-        let (turn, pending_draw) = match &view.state {
-            ViewGameState::Finished(reason) => {
-                println!("Game over: {reason:?}");
-                break;
-            }
-            ViewGameState::InProgress { turn, pending_draw } => (*turn, *pending_draw),
-            ViewGameState::Setup => break,
-        };
-        let viewer = view.viewer;
-        clear_screen();
-        print!("Pass the device to {viewer:?}, then press Enter...");
-        if io::stdout().flush().is_err() {
-            break;
+    }
+
+    fn handle(&mut self, key: KeyCode) -> bool {
+        if key == KeyCode::Char('q') || key == KeyCode::Esc {
+            return false;
         }
-        let mut ready = String::new();
-        if io::stdin().read_line(&mut ready).is_err() {
-            break;
-        }
-        clear_screen();
-        println!("{}", render(view));
-        if let Some(offerer) = pending_draw {
-            println!("{offerer:?} offered a draw. Enter 'a' to accept or 'r' to reject.");
-        } else {
-            println!("{turn:?} to move: row col row col; 'd' offers a draw; 'q' quits");
-        }
-        print!("> ");
-        if io::stdout().flush().is_err() {
-            break;
-        }
-        let mut input = String::new();
-        if io::stdin().read_line(&mut input).is_err() {
-            break;
-        }
-        if input.trim() == "q" {
-            break;
-        }
-        match input.trim() {
-            "d" if pending_draw.is_none() => {
-                if let Err(e) = session.dispatch(ClientCommand::OfferDraw) {
-                    eprintln!("Draw offer rejected: {e}");
+        match self.screen {
+            Screen::FirstTurn => match key {
+                KeyCode::Left | KeyCode::Right => {
+                    self.first_player = self.first_player.opponent();
                 }
-                continue;
-            }
-            "a" if pending_draw.is_some() => {
-                if let Err(e) = session.dispatch(ClientCommand::RespondDraw { accept: true }) {
-                    eprintln!("Draw response rejected: {e}");
+                KeyCode::Enter => {
+                    self.screen = Screen::Deploy(Player::White);
+                    self.cursor = home_start(Player::White);
+                    self.notice =
+                        "Place each piece in your three home rows; press Enter to place.".into();
                 }
-                continue;
-            }
-            "r" if pending_draw.is_some() => {
-                if let Err(e) = session.dispatch(ClientCommand::RespondDraw { accept: false }) {
-                    eprintln!("Draw response rejected: {e}");
-                }
-                continue;
-            }
-            _ => {}
-        }
-        if pending_draw.is_some() {
-            eprintln!("Respond with 'a' to accept or 'r' to reject the draw");
-            continue;
-        }
-        let Some((from, to)) = parse_move(&input) else {
-            eprintln!("Enter four coordinates: from-row from-col to-row to-col");
-            continue;
-        };
-        match session.dispatch(ClientCommand::Move { from, to }) {
-            Ok(outcome) => match outcome.challenge {
-                Some(ChallengeResult::AttackerWins) => {
-                    println!("Challenge result: attacker wins.")
-                }
-                Some(ChallengeResult::DefenderWins) => {
-                    println!("Challenge result: defender wins.")
-                }
-                Some(ChallengeResult::BothEliminated) => {
-                    println!("Challenge result: both pieces are eliminated.")
-                }
-                None => {}
+                _ => {}
             },
-            Err(e) => eprintln!("Move rejected: {e}"),
-        }
-    }
-}
-
-fn setup_game() -> io::Result<Option<ClientSession>> {
-    let Some(first_player) = choose_first_player()? else {
-        return Ok(None);
-    };
-    let mut armies = [Vec::with_capacity(21), Vec::with_capacity(21)];
-    for player in [Player::White, Player::Black] {
-        clear_screen();
-        println!("Private deployment for {player:?}.");
-        println!("Rows 0–2 belong to White; rows 5–7 belong to Black.");
-        println!("Enter to begin, or q to quit.");
-        let Some(input) = read_line()? else {
-            return Ok(None);
-        };
-        if input.trim().eq_ignore_ascii_case("q") {
-            return Ok(None);
-        }
-        let mut occupied = BTreeSet::new();
-        for (index, piece) in ROSTER.iter().enumerate() {
-            loop {
-                clear_screen();
-                println!("Private deployment for {player:?}");
-                println!("Place piece {} of 21: {piece:?}", index + 1);
-                println!("Enter a home-zone row and file (for example: 0 3), or q to quit.");
-                print!("> ");
-                io::stdout().flush()?;
-                let Some(input) = read_line()? else {
-                    return Ok(None);
-                };
-                let trimmed = input.trim();
-                if trimmed.eq_ignore_ascii_case("q") {
-                    return Ok(None);
+            Screen::Deploy(player) => self.handle_deploy(player, key),
+            Screen::Handoff(player, during_setup) => {
+                if key == KeyCode::Enter {
+                    if during_setup && player == Player::Black {
+                        self.screen = Screen::Deploy(Player::Black);
+                        self.cursor = home_start(Player::Black);
+                        self.notice = "Private deployment for Black. Press Enter to begin.".into();
+                    } else if during_setup {
+                        let [white, black] = std::mem::replace(
+                            &mut self.deployments,
+                            [Vec::with_capacity(21), Vec::with_capacity(21)],
+                        );
+                        match ClientSession::hot_seat(white, black, self.first_player) {
+                            Ok(session) => {
+                                let viewer =
+                                    session.displayed_player().unwrap_or(self.first_player);
+                                self.session = Some(session);
+                                self.screen = Screen::Handoff(viewer, false);
+                                self.notice = format!(
+                                    "Pass the device to {viewer:?}. Press Enter when ready."
+                                );
+                            }
+                            Err(error) => {
+                                self.screen = Screen::Deploy(Player::White);
+                                self.notice = format!("Setup failed: {error}");
+                            }
+                        }
+                    } else {
+                        self.screen = Screen::Playing;
+                        self.notice = "Your turn. Select a piece with Enter.".into();
+                    }
                 }
-                let Some(position) = parse_position(trimmed) else {
-                    continue;
-                };
-                let home_row = match player {
-                    Player::White => (0..=2).contains(&position.row),
-                    Player::Black => (5..=7).contains(&position.row),
-                };
-                if !home_row || !occupied.insert(position) {
-                    continue;
-                }
-                armies[usize::from(player == Player::Black)].push(DeploymentPiece {
-                    piece: *piece,
-                    position,
-                });
-                break;
             }
+            Screen::Playing => self.handle_play(key),
+            Screen::Finished => return false,
         }
-        clear_screen();
-        println!("{player:?} deployment saved. Pass the device before setup continues.");
-        print!("Press Enter to continue...");
-        io::stdout().flush()?;
-        if read_line()?.is_none() {
-            return Ok(None);
-        }
+        true
     }
-    let session = ClientSession::hot_seat(armies[0].clone(), armies[1].clone(), first_player)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-    Ok(Some(session))
-}
 
-fn choose_first_player() -> io::Result<Option<Player>> {
-    loop {
-        clear_screen();
-        println!("Who takes the first turn? Enter w for White or b for Black; q to quit.");
-        print!("> ");
-        io::stdout().flush()?;
-        let Some(input) = read_line()? else {
-            return Ok(None);
-        };
-        match input.trim().to_ascii_lowercase().as_str() {
-            "w" | "white" => return Ok(Some(Player::White)),
-            "b" | "black" => return Ok(Some(Player::Black)),
-            "q" => return Ok(None),
+    fn handle_deploy(&mut self, player: Player, key: KeyCode) {
+        match key {
+            KeyCode::Left => self.cursor.col = self.cursor.col.saturating_sub(1),
+            KeyCode::Right => self.cursor.col = (self.cursor.col + 1).min(8),
+            KeyCode::Up => self.cursor.row = (self.cursor.row + 1).min(home_end(player)),
+            KeyCode::Down => {
+                self.cursor.row = self
+                    .cursor
+                    .row
+                    .saturating_sub(1)
+                    .max(home_start(player).row)
+            }
+            KeyCode::Enter => {
+                let army = &mut self.deployments[player_index(player)];
+                if army.iter().any(|piece| piece.position == self.cursor) {
+                    self.notice =
+                        "That square is already occupied. Move the cursor to an empty square."
+                            .into();
+                } else {
+                    let piece = ROSTER[army.len()];
+                    army.push(DeploymentPiece {
+                        piece,
+                        position: self.cursor,
+                    });
+                    if army.len() == ROSTER.len() {
+                        self.screen = Screen::Handoff(player.opponent(), true);
+                        self.notice = format!(
+                            "{player:?} deployment is hidden. Pass the device to {:?}.",
+                            player.opponent()
+                        );
+                    } else {
+                        self.notice = format!("Placed {} of 21: {piece:?}", army.len());
+                    }
+                }
+            }
             _ => {}
         }
     }
-}
 
-fn read_line() -> io::Result<Option<String>> {
-    let mut input = String::new();
-    if io::stdin().read_line(&mut input)? == 0 {
-        Ok(None)
-    } else {
-        Ok(Some(input))
+    fn handle_play(&mut self, key: KeyCode) {
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        let Some(view) = session.view() else { return };
+        let turn = match &view.state {
+            ViewGameState::InProgress { turn, .. } => *turn,
+            ViewGameState::Finished(_) => {
+                self.screen = Screen::Finished;
+                return;
+            }
+            ViewGameState::Setup => return,
+        };
+        match key {
+            KeyCode::Left => self.cursor.col = self.cursor.col.saturating_sub(1),
+            KeyCode::Right => self.cursor.col = (self.cursor.col + 1).min(8),
+            KeyCode::Up => self.cursor.row = (self.cursor.row + 1).min(7),
+            KeyCode::Down => self.cursor.row = self.cursor.row.saturating_sub(1),
+            KeyCode::Char('d') => self.send_command(ClientCommand::OfferDraw),
+            KeyCode::Char('y') => self.send_command(ClientCommand::RespondDraw { accept: true }),
+            KeyCode::Char('n') => self.send_command(ClientCommand::RespondDraw { accept: false }),
+            KeyCode::Enter => {
+                if let Some(from) = self.selected {
+                    let to = self.cursor;
+                    self.selected = None;
+                    self.send_command(ClientCommand::Move { from, to });
+                } else if view
+                    .pieces
+                    .iter()
+                    .any(|p| p.owner == turn && p.position == self.cursor)
+                {
+                    self.selected = Some(self.cursor);
+                    self.notice = "Choose an adjacent destination and press Enter.".into();
+                } else {
+                    self.notice = "Select one of your visible pieces first.".into();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn send_command(&mut self, command: ClientCommand) {
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        match session.dispatch(command) {
+            Ok(outcome) => {
+                if let Some(result) = outcome.challenge {
+                    self.notice = match result {
+                        ChallengeResult::AttackerWins => "Challenge: attacker wins.".into(),
+                        ChallengeResult::DefenderWins => "Challenge: defender wins.".into(),
+                        ChallengeResult::BothEliminated => {
+                            "Challenge: both pieces are eliminated.".into()
+                        }
+                    };
+                } else {
+                    self.notice = "Action accepted.".into();
+                }
+                if session.status() == ClientStatus::Finished {
+                    self.screen = Screen::Finished;
+                } else if let Some(player) = session.displayed_player() {
+                    self.screen = Screen::Handoff(player, false);
+                    self.notice = format!("Pass the device to {player:?}. Press Enter when ready.");
+                }
+            }
+            Err(error) => self.notice = error.to_string(),
+        }
     }
 }
 
-fn parse_position(input: &str) -> Option<Position> {
-    let mut values = input.split_whitespace();
-    let row = values.next()?.parse::<u8>().ok()?;
-    let col = values.next()?.parse::<u8>().ok()?;
-    if values.next().is_some() {
-        return None;
-    }
-    Position::new(row, col)
+fn main() -> io::Result<()> {
+    enable_raw_mode()?;
+    let mut stdout = io::stdout();
+    execute!(stdout, EnterAlternateScreen)?;
+    let backend = CrosstermBackend::new(stdout);
+    let mut terminal = Terminal::new(backend)?;
+    let result = run(&mut terminal);
+    disable_raw_mode()?;
+    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
+    terminal.show_cursor()?;
+    result
 }
 
-fn parse_move(input: &str) -> Option<(Position, Position)> {
-    let mut values = input.split_whitespace();
-    let from_row = values.next()?.parse::<u8>().ok()?;
-    let from_col = values.next()?.parse::<u8>().ok()?;
-    let to_row = values.next()?.parse::<u8>().ok()?;
-    let to_col = values.next()?.parse::<u8>().ok()?;
-    if values.next().is_some() {
-        return None;
-    }
-    Some((
-        Position::new(from_row, from_col)?,
-        Position::new(to_row, to_col)?,
-    ))
-}
-
-fn clear_screen() {
-    print!("\x1b[2J\x1b[3J\x1b[H");
-}
-
-fn render(view: &PlayerView) -> String {
-    let mut output = String::new();
-    output.push_str("    0 1 2 3 4 5 6 7 8\n");
-    for row in (0..8).rev() {
-        output.push_str(&format!("{row} "));
-        for col in 0..9 {
-            let p = view
-                .pieces
-                .iter()
-                .find(|piece| piece.position == Position { row, col });
-            match p {
-                Some(piece) => match piece.piece {
-                    MaskedPiece::Visible(rank) => output.push_str(&format!("{rank:?} ")),
-                    MaskedPiece::Hidden { .. } => output.push_str("?? "),
-                },
-                None => output.push_str(". "),
+fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> io::Result<()> {
+    let mut app = App::new();
+    loop {
+        terminal.draw(|frame| draw(frame, &app))?;
+        if let Event::Key(key) = event::read()? {
+            if key.kind == KeyEventKind::Press && !app.handle(key.code) {
+                return Ok(());
             }
         }
-        output.push('\n');
     }
-    output
 }
+
+fn draw(frame: &mut Frame<'_>, app: &App) {
+    let areas = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(3),
+            Constraint::Min(8),
+            Constraint::Length(3),
+        ])
+        .split(frame.area());
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                " GAME OF THE GENERALS ",
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("  ·  SALPAKAN"),
+        ]))
+        .block(Block::default().borders(Borders::BOTTOM)),
+        areas[0],
+    );
+    match app.screen {
+        Screen::FirstTurn => draw_choice(frame, app, areas[1]),
+        Screen::Deploy(player) => draw_deployment(frame, app, player, areas[1]),
+        Screen::Handoff(player, _) => draw_handoff(frame, player, &app.notice, areas[1]),
+        Screen::Playing | Screen::Finished => draw_game(frame, app, areas[1]),
+    }
+    frame.render_widget(
+        Paragraph::new(format!(
+            "{}   ·   ←↑↓→ move   Enter select/place   q quit",
+            app.notice
+        ))
+        .block(Block::default().borders(Borders::TOP))
+        .wrap(Wrap { trim: true }),
+        areas[2],
+    );
+}
+
+fn draw_choice(frame: &mut Frame<'_>, app: &App, area: ratatui::layout::Rect) {
+    let text = format!("Choose first turn\n\n   ◀  {:?}  ▶\n\nThis is a private two-player hot-seat game. Each player deploys 21 pieces in their home rows.\n\nPress Enter to continue.", app.first_player);
+    frame.render_widget(
+        Paragraph::new(text)
+            .block(Block::default().title("Setup").borders(Borders::ALL))
+            .wrap(Wrap { trim: true }),
+        area,
+    );
+}
+
+fn draw_deployment(frame: &mut Frame<'_>, app: &App, player: Player, area: ratatui::layout::Rect) {
+    let split = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(72), Constraint::Percentage(28)])
+        .split(area);
+    let army = &app.deployments[player_index(player)];
+    let board = board_lines(None, &app.cursor, None, army);
+    frame.render_widget(
+        Paragraph::new(board).block(
+            Block::default()
+                .title(format!("{player:?} deployment — private"))
+                .borders(Borders::ALL),
+        ),
+        split[0],
+    );
+    let next = ROSTER
+        .get(army.len())
+        .map(|piece| format!("Next piece\n\n{piece:?}"))
+        .unwrap_or_else(|| "Deployment complete".into());
+    let info = format!("{next}\n\nPlaced: {}/21\n\nEmpty squares: {}\n\nUse arrows to choose a home square. Enter places the next piece.", army.len(), 21usize.saturating_sub(army.len()));
+    frame.render_widget(
+        Paragraph::new(info)
+            .block(Block::default().title("Deployment").borders(Borders::ALL))
+            .wrap(Wrap { trim: true }),
+        split[1],
+    );
+}
+
+fn draw_handoff(frame: &mut Frame<'_>, player: Player, notice: &str, area: ratatui::layout::Rect) {
+    let message = format!("{notice}\n\nThe board is covered until the next player is ready.\n\nPress Enter to reveal your view.");
+    frame.render_widget(
+        Paragraph::new(message)
+            .block(
+                Block::default()
+                    .title(format!("Pass to {player:?}"))
+                    .borders(Borders::ALL),
+            )
+            .wrap(Wrap { trim: true }),
+        area,
+    );
+}
+
+fn draw_game(frame: &mut Frame<'_>, app: &App, area: ratatui::layout::Rect) {
+    let split = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(72), Constraint::Percentage(28)])
+        .split(area);
+    let Some(view) = app.session.as_ref().and_then(ClientSession::view) else {
+        return;
+    };
+    let cells: Vec<_> = view
+        .pieces
+        .iter()
+        .map(|item| DeploymentPiece {
+            position: item.position,
+            piece: match item.piece {
+                MaskedPiece::Visible(rank) => rank,
+                MaskedPiece::Hidden { .. } => Piece::Private,
+            },
+        })
+        .collect();
+    let board = board_lines(Some(view), &app.cursor, app.selected, &cells);
+    frame.render_widget(
+        Paragraph::new(board).block(
+            Block::default()
+                .title("Board — rows 0–7, files A–I")
+                .borders(Borders::ALL),
+        ),
+        split[0],
+    );
+    let status = match &view.state {
+        ViewGameState::InProgress { turn, pending_draw } => format!(
+            "Turn\n\n{turn:?}\n\nYou see as\n\n{:?}\n\n{}{}",
+            view.viewer,
+            if pending_draw.is_some() {
+                "Draw offered\n\ny accept  n reject"
+            } else {
+                "d offer draw"
+            },
+            if app.selected.is_some() {
+                "\n\nPiece selected"
+            } else {
+                ""
+            }
+        ),
+        ViewGameState::Finished(reason) => format!("Game over\n\n{reason:?}"),
+        ViewGameState::Setup => "Waiting for setup".into(),
+    };
+    frame.render_widget(
+        Paragraph::new(status)
+            .block(Block::default().title("Match").borders(Borders::ALL))
+            .wrap(Wrap { trim: true }),
+        split[1],
+    );
+}
+
+fn board_lines(
+    view: Option<&PlayerView>,
+    cursor: &Position,
+    selected: Option<Position>,
+    pieces: &[DeploymentPiece],
+) -> Vec<Line<'static>> {
+    let mut lines = vec![Line::from(
+        "       A    B    C    D    E    F    G    H    I",
+    )];
+    for row in (0..8).rev() {
+        let mut spans = vec![Span::styled(
+            format!("   {row}  "),
+            Style::default().fg(Color::Yellow),
+        )];
+        for col in 0..9 {
+            let position = Position { row, col };
+            let text = pieces
+                .iter()
+                .find(|piece| piece.position == position)
+                .map(|piece| piece_abbreviation(view, position, piece.piece))
+                .unwrap_or_else(|| "  ·  ".into());
+            let focused = *cursor == position;
+            let is_selected = selected == Some(position);
+            let color = if focused {
+                Color::Black
+            } else if is_selected {
+                Color::Yellow
+            } else {
+                Color::White
+            };
+            let bg = if focused {
+                Color::Yellow
+            } else if (row + col) % 2 == 0 {
+                Color::Rgb(68, 62, 52)
+            } else {
+                Color::Rgb(44, 42, 38)
+            };
+            spans.push(Span::styled(
+                format!("{text} "),
+                Style::default()
+                    .fg(color)
+                    .bg(bg)
+                    .add_modifier(if is_selected {
+                        Modifier::BOLD
+                    } else {
+                        Modifier::empty()
+                    }),
+            ));
+        }
+        lines.push(Line::from(spans));
+    }
+    lines.push(Line::from(
+        "       A    B    C    D    E    F    G    H    I",
+    ));
+    lines
+}
+
+fn piece_abbreviation(view: Option<&PlayerView>, position: Position, piece: Piece) -> String {
+    let Some(view) = view else {
+        return piece_abbreviation_text(piece);
+    };
+    match view
+        .pieces
+        .iter()
+        .find(|item| item.position == position)
+        .map(|item| &item.piece)
+    {
+        Some(MaskedPiece::Visible(rank)) => piece_abbreviation_text(*rank),
+        Some(MaskedPiece::Hidden { .. }) => " ?? ".into(),
+        None => piece_abbreviation_text(piece),
+    }
+}
+
+fn piece_abbreviation_text(piece: Piece) -> String {
+    match piece {
+        Piece::General5Star => "G5".into(),
+        Piece::General4Star => "G4".into(),
+        Piece::General3Star => "G3".into(),
+        Piece::General2Star => "G2".into(),
+        Piece::General1Star => "G1".into(),
+        Piece::Colonel => "COL".into(),
+        Piece::LtColonel => "LTC".into(),
+        Piece::Major => "MAJ".into(),
+        Piece::Captain => "CPT".into(),
+        Piece::FirstLieutenant => "1LT".into(),
+        Piece::SecondLieutenant => "2LT".into(),
+        Piece::Sergeant => "SGT".into(),
+        Piece::Private => "PVT".into(),
+        Piece::Spy => "SPY".into(),
+        Piece::Flag => "FLG".into(),
+    }
+}
+
+fn player_index(player: Player) -> usize {
+    usize::from(player == Player::Black)
+}
+fn home_start(player: Player) -> Position {
+    Position {
+        row: if player == Player::White { 0 } else { 5 },
+        col: 0,
+    }
+}
+fn home_end(player: Player) -> u8 {
+    if player == Player::White {
+        2
+    } else {
+        7
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn board_display_shows_only_the_viewers_ranks() {
-        let army = |white: bool| {
-            ROSTER
-                .iter()
-                .enumerate()
-                .map(|(i, piece)| DeploymentPiece {
-                    piece: *piece,
-                    position: Position {
-                        row: (if white { 0 } else { 5 }) + (i / 7) as u8,
-                        col: (i % 7) as u8,
-                    },
-                })
-                .collect()
-        };
-        let session =
-            ClientSession::hot_seat(army(true), army(false), Player::White).expect("valid armies");
-        let white_view = render(session.view().expect("white view"));
-        assert!(white_view.contains("General5Star"));
-        assert_eq!(white_view.matches("General4Star").count(), 1);
-        assert_eq!(white_view.matches("??").count(), 21);
-        assert!(white_view.starts_with("    0 1 2 3 4 5 6 7 8"));
+    fn deployment(player: Player) -> Vec<DeploymentPiece> {
+        ROSTER
+            .iter()
+            .enumerate()
+            .map(|(index, piece)| DeploymentPiece {
+                piece: *piece,
+                position: Position {
+                    row: (if player == Player::White { 0 } else { 5 }) + (index / 7) as u8,
+                    col: (index % 7) as u8,
+                },
+            })
+            .collect()
     }
 
     #[test]
-    fn coordinate_parsers_reject_partial_or_extra_input() {
-        assert_eq!(parse_position("7 8"), Some(Position { row: 7, col: 8 }));
-        assert_eq!(parse_position("7 8 9"), None);
-        assert_eq!(parse_position("8 0"), None);
+    fn deployment_places_twenty_one_unique_home_squares_before_handoff() {
+        let mut app = App::new();
+        app.handle(KeyCode::Enter);
+        while app.deployments[0].len() < ROSTER.len() {
+            if app.deployments[0]
+                .iter()
+                .any(|piece| piece.position == app.cursor)
+            {
+                if app.cursor.col < 8 {
+                    app.handle(KeyCode::Right);
+                } else {
+                    app.handle(KeyCode::Up);
+                    app.cursor.col = 0;
+                }
+            } else {
+                app.handle(KeyCode::Enter);
+                if app.deployments[0].len() < ROSTER.len() {
+                    if app.cursor.col < 8 {
+                        app.handle(KeyCode::Right);
+                    } else {
+                        app.handle(KeyCode::Up);
+                        app.cursor.col = 0;
+                    }
+                }
+            }
+        }
+        assert_eq!(app.screen, Screen::Handoff(Player::Black, true));
+        assert!(app.deployments[0]
+            .iter()
+            .all(|piece| (0..=2).contains(&piece.position.row)));
+        app.handle(KeyCode::Enter);
+        assert_eq!(app.screen, Screen::Deploy(Player::Black));
+    }
+
+    #[test]
+    fn completed_deployments_start_a_private_first_turn_handoff() {
+        let mut app = App::new();
+        app.deployments = [deployment(Player::White), deployment(Player::Black)];
+        app.screen = Screen::Handoff(Player::White, true);
+        app.handle(KeyCode::Enter);
+        assert!(app.session.is_some());
+        assert_eq!(app.screen, Screen::Handoff(Player::White, false));
+        app.handle(KeyCode::Enter);
+        assert_eq!(app.screen, Screen::Playing);
+    }
+
+    #[test]
+    fn hotseat_view_keeps_enemy_piece_ranks_masked() {
+        let session = ClientSession::hot_seat(
+            deployment(Player::White),
+            deployment(Player::Black),
+            Player::White,
+        )
+        .expect("valid setup");
+        let view = session.view().expect("white view");
+        let enemy_piece = view
+            .pieces
+            .iter()
+            .find(|piece| piece.owner == Player::Black)
+            .expect("enemy piece");
         assert_eq!(
-            parse_move("0 0 0 1"),
-            Some((Position { row: 0, col: 0 }, Position { row: 0, col: 1 }))
+            piece_abbreviation(Some(view), enemy_piece.position, Piece::Private),
+            " ?? "
         );
-        assert_eq!(parse_move("0 x 0 1"), None);
-        assert_eq!(parse_move("0 0 0 1 extra"), None);
     }
 }

@@ -8,7 +8,7 @@ Rust workspace for the Salpakan rules engine, versioned protocol, hot-seat CLI, 
 cargo run -p gotg-cli
 ```
 
-The hot-seat CLI asks each player to place all 21 pieces in their home zone, then asks who moves first. It clears the terminal between setup and turns to mask the other player's ranks.
+The Ratatui hot-seat interface asks who moves first, then gives each player a private 21-piece deployment screen. During play, use the arrow keys to move the cursor, `Enter` to select a piece and destination, and `d` to offer a draw (`y`/`n` to respond). A private handoff screen appears between turns; press `Enter` when the next player is ready. Press `q` or `Esc` to leave.
 
 ## Run the multiplayer server
 
