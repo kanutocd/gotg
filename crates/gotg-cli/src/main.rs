@@ -1,11 +1,37 @@
 use gotg_core::{
     BoardState, ChallengeResult, GameState, Piece, PieceId, PlacedPiece, Player, Position,
 };
+use std::collections::BTreeSet;
 use std::io::{self, Write};
 
+const ROSTER: [Piece; 21] = [
+    Piece::General5Star,
+    Piece::General4Star,
+    Piece::General3Star,
+    Piece::General2Star,
+    Piece::General1Star,
+    Piece::Colonel,
+    Piece::LtColonel,
+    Piece::Major,
+    Piece::Captain,
+    Piece::FirstLieutenant,
+    Piece::SecondLieutenant,
+    Piece::Sergeant,
+    Piece::Private,
+    Piece::Private,
+    Piece::Private,
+    Piece::Private,
+    Piece::Private,
+    Piece::Private,
+    Piece::Spy,
+    Piece::Spy,
+    Piece::Flag,
+];
+
 fn main() {
-    let mut board = match BoardState::setup(demo_armies(), Player::White) {
-        Ok(b) => b,
+    let mut board = match setup_game() {
+        Ok(Some(board)) => board,
+        Ok(None) => return,
         Err(e) => {
             eprintln!("setup failed: {e}");
             return;
@@ -23,7 +49,8 @@ fn main() {
             GameState::Setup => break,
         };
         let viewer = pending_draw.map(Player::opponent).unwrap_or(turn);
-        print!("\x1b[2J\x1b[HPass the device to {viewer:?}, then press Enter...");
+        clear_screen();
+        print!("Pass the device to {viewer:?}, then press Enter...");
         if io::stdout().flush().is_err() {
             break;
         }
@@ -31,7 +58,7 @@ fn main() {
         if io::stdin().read_line(&mut ready).is_err() {
             break;
         }
-        print!("\x1b[2J\x1b[H");
+        clear_screen();
         println!("{}", render(&board, viewer));
         if let Some(offerer) = pending_draw {
             println!("{offerer:?} offered a draw. Enter 'a' to accept or 'r' to reject.");
@@ -74,19 +101,8 @@ fn main() {
             eprintln!("Respond with 'a' to accept or 'r' to reject the draw");
             continue;
         }
-        let values: Vec<u8> = input
-            .split_whitespace()
-            .filter_map(|x| x.parse().ok())
-            .collect();
-        if values.len() != 4 {
+        let Some((from, to)) = parse_move(&input) else {
             eprintln!("Enter four coordinates: from-row from-col to-row to-col");
-            continue;
-        }
-        let (Some(from), Some(to)) = (
-            Position::new(values[0], values[1]),
-            Position::new(values[2], values[3]),
-        ) else {
-            eprintln!("Coordinates are outside the board");
             continue;
         };
         if let GameState::InProgress { turn, .. } = board.state().clone() {
@@ -106,6 +122,127 @@ fn main() {
         }
     }
 }
+
+fn setup_game() -> io::Result<Option<BoardState>> {
+    let Some(first_player) = choose_first_player()? else {
+        return Ok(None);
+    };
+    let mut placements = Vec::with_capacity(42);
+    for player in [Player::White, Player::Black] {
+        clear_screen();
+        println!("Private deployment for {player:?}.");
+        println!("Rows 0–2 belong to White; rows 5–7 belong to Black.");
+        println!("Enter to begin, or q to quit.");
+        let Some(input) = read_line()? else {
+            return Ok(None);
+        };
+        if input.trim().eq_ignore_ascii_case("q") {
+            return Ok(None);
+        }
+        let mut occupied = BTreeSet::new();
+        for (index, piece) in ROSTER.iter().enumerate() {
+            loop {
+                clear_screen();
+                println!("Private deployment for {player:?}");
+                println!("Place piece {} of 21: {piece:?}", index + 1);
+                println!("Enter a home-zone row and file (for example: 0 3), or q to quit.");
+                print!("> ");
+                io::stdout().flush()?;
+                let Some(input) = read_line()? else {
+                    return Ok(None);
+                };
+                let trimmed = input.trim();
+                if trimmed.eq_ignore_ascii_case("q") {
+                    return Ok(None);
+                }
+                let Some(position) = parse_position(trimmed) else {
+                    continue;
+                };
+                let home_row = match player {
+                    Player::White => (0..=2).contains(&position.row),
+                    Player::Black => (5..=7).contains(&position.row),
+                };
+                if !home_row || !occupied.insert(position) {
+                    continue;
+                }
+                placements.push(PlacedPiece {
+                    id: PieceId((usize::from(player == Player::Black) * 21 + index) as u32),
+                    owner: player,
+                    piece: *piece,
+                    position,
+                });
+                break;
+            }
+        }
+        clear_screen();
+        println!("{player:?} deployment saved. Pass the device before setup continues.");
+        print!("Press Enter to continue...");
+        io::stdout().flush()?;
+        if read_line()?.is_none() {
+            return Ok(None);
+        }
+    }
+    let board = BoardState::setup(placements, first_player)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    Ok(Some(board))
+}
+
+fn choose_first_player() -> io::Result<Option<Player>> {
+    loop {
+        clear_screen();
+        println!("Who takes the first turn? Enter w for White or b for Black; q to quit.");
+        print!("> ");
+        io::stdout().flush()?;
+        let Some(input) = read_line()? else {
+            return Ok(None);
+        };
+        match input.trim().to_ascii_lowercase().as_str() {
+            "w" | "white" => return Ok(Some(Player::White)),
+            "b" | "black" => return Ok(Some(Player::Black)),
+            "q" => return Ok(None),
+            _ => {}
+        }
+    }
+}
+
+fn read_line() -> io::Result<Option<String>> {
+    let mut input = String::new();
+    if io::stdin().read_line(&mut input)? == 0 {
+        Ok(None)
+    } else {
+        Ok(Some(input))
+    }
+}
+
+fn parse_position(input: &str) -> Option<Position> {
+    let mut values = input.split_whitespace();
+    let row = values.next()?.parse::<u8>().ok()?;
+    let col = values.next()?.parse::<u8>().ok()?;
+    if values.next().is_some() {
+        return None;
+    }
+    Position::new(row, col)
+}
+
+fn parse_move(input: &str) -> Option<(Position, Position)> {
+    let mut values = input.split_whitespace();
+    let from_row = values.next()?.parse::<u8>().ok()?;
+    let from_col = values.next()?.parse::<u8>().ok()?;
+    let to_row = values.next()?.parse::<u8>().ok()?;
+    let to_col = values.next()?.parse::<u8>().ok()?;
+    if values.next().is_some() {
+        return None;
+    }
+    Some((
+        Position::new(from_row, from_col)?,
+        Position::new(to_row, to_col)?,
+    ))
+}
+
+fn clear_screen() {
+    print!("\x1b[2J\x1b[3J\x1b[H");
+}
+
 fn render(board: &BoardState, viewer: Player) -> String {
     let mut output = String::new();
     output.push_str("    0 1 2 3 4 5 6 7 8\n");
@@ -123,33 +260,11 @@ fn render(board: &BoardState, viewer: Player) -> String {
     }
     output
 }
+#[cfg(test)]
 fn demo_armies() -> Vec<PlacedPiece> {
-    let roster = [
-        Piece::General5Star,
-        Piece::General4Star,
-        Piece::General3Star,
-        Piece::General2Star,
-        Piece::General1Star,
-        Piece::Colonel,
-        Piece::LtColonel,
-        Piece::Major,
-        Piece::Captain,
-        Piece::FirstLieutenant,
-        Piece::SecondLieutenant,
-        Piece::Sergeant,
-        Piece::Private,
-        Piece::Private,
-        Piece::Private,
-        Piece::Private,
-        Piece::Private,
-        Piece::Private,
-        Piece::Spy,
-        Piece::Spy,
-        Piece::Flag,
-    ];
     let mut pieces = Vec::new();
     for (side, owner) in [(0, Player::White), (1, Player::Black)] {
-        for (i, piece) in roster.iter().enumerate() {
+        for (i, piece) in ROSTER.iter().enumerate() {
             pieces.push(PlacedPiece {
                 id: PieceId((side * 21 + i) as u32),
                 owner,
@@ -184,5 +299,18 @@ mod tests {
         assert_eq!(black_view.matches("General4Star").count(), 1);
         assert_eq!(black_view.matches("??").count(), 21);
         assert!(white_view.starts_with("    0 1 2 3 4 5 6 7 8"));
+    }
+
+    #[test]
+    fn coordinate_parsers_reject_partial_or_extra_input() {
+        assert_eq!(parse_position("7 8"), Some(Position { row: 7, col: 8 }));
+        assert_eq!(parse_position("7 8 9"), None);
+        assert_eq!(parse_position("8 0"), None);
+        assert_eq!(
+            parse_move("0 0 0 1"),
+            Some((Position { row: 0, col: 0 }, Position { row: 0, col: 1 }))
+        );
+        assert_eq!(parse_move("0 x 0 1"), None);
+        assert_eq!(parse_move("0 0 0 1 extra"), None);
     }
 }

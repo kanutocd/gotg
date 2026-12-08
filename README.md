@@ -8,7 +8,7 @@ Rust workspace for the Salpakan rules engine, versioned protocol, hot-seat CLI, 
 cargo run -p gotg-cli
 ```
 
-The hot-seat CLI uses a demo deployment. It clears the terminal and asks players to pass the device between turns.
+The hot-seat CLI asks each player to place all 21 pieces in their home zone, then asks who moves first. It clears the terminal between setup and turns to mask the other player's ranks.
 
 ## Run the multiplayer server
 
