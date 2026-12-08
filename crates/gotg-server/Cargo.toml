@@ -1,0 +1,12 @@
+[package]
+name = "gotg-server"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+gotg-core = { path = "../gotg-core" }
+gotg-protocol = { path = "../gotg-protocol" }
+anyhow = "1"
+axum = { version = "0.7", features = ["ws"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net"] }
+serde_json.workspace = true

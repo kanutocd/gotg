@@ -1,0 +1,9 @@
+[package]
+name = "gotg-cli"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+gotg-core = { path = "../gotg-core" }
+gotg-protocol = { path = "../gotg-protocol" }
+

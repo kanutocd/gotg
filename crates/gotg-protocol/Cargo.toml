@@ -1,0 +1,10 @@
+[package]
+name = "gotg-protocol"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+gotg-core = { path = "../gotg-core" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
