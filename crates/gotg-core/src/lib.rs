@@ -116,7 +116,7 @@ pub struct PlacedPiece {
 #[serde(tag = "visibility", content = "piece", rename_all = "snake_case")]
 pub enum MaskedPiece {
     Visible(Piece),
-    Hidden,
+    Hidden { id: PieceId },
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ViewPiece {
@@ -227,7 +227,7 @@ impl BoardState {
                     piece: if p.owner == viewer {
                         MaskedPiece::Visible(p.piece)
                     } else {
-                        MaskedPiece::Hidden
+                        MaskedPiece::Hidden { id: p.id }
                     },
                 })
                 .collect(),
