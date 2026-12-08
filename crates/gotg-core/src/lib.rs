@@ -332,6 +332,10 @@ impl BoardState {
             }
         }
         if moving.piece == Piece::Flag && to.row == player.goal() {
+            if result.is_some() && self.pieces.contains_key(&id) {
+                self.state = GameState::Finished(GameOverReason::FlagReachedEnd { winner: player });
+                return Ok(result);
+            }
             let adjacent_enemy = self.pieces.values().any(|p| {
                 p.owner == player.opponent()
                     && p.position.row.abs_diff(to.row) + p.position.col.abs_diff(to.col) == 1
@@ -476,12 +480,8 @@ mod tests {
                     owner,
                     piece: *piece,
                     position: Position {
-                        row: if side == 0 {
-                            (index / 7) as u8
-                        } else {
-                            5 + (index / 7) as u8
-                        },
-                        col: (index % 7) as u8,
+                        row: (if side == 0 { 0 } else { 5 }) + ((index * 5 % 27) / 9) as u8,
+                        col: ((index * 5) % 27 % 9) as u8,
                     },
                 });
             }
@@ -571,6 +571,13 @@ mod tests {
         duplicate_square[1].position = duplicate_square[0].position;
         assert_eq!(
             BoardState::setup(duplicate_square, Player::White),
+            Err(GameError::InvalidSetupPosition)
+        );
+
+        let mut duplicate_id = setup.clone();
+        duplicate_id[1].id = duplicate_id[0].id;
+        assert_eq!(
+            BoardState::setup(duplicate_id, Player::White),
             Err(GameError::InvalidSetupPosition)
         );
 
