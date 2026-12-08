@@ -105,7 +105,8 @@ pub fn resolve_challenge(attacker: Piece, defender: Piece) -> ChallengeResult {
         },
     }
 }
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+/// Arbiter-side piece data. Serialize `BoardState::to_player_view` for clients instead.
 pub struct PlacedPiece {
     pub id: PieceId,
     pub owner: Player,
