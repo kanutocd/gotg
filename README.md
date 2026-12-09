@@ -10,7 +10,9 @@ cargo run -p gotg-cli
 
 The Ratatui hot-seat interface asks who moves first, then gives each player a private 21-piece deployment screen. During play, use the arrow keys to move the cursor, `Enter` to select a piece and destination, and `d` to offer a draw (`y`/`n` to respond). A private handoff screen appears between turns; press `Enter` when the next player is ready. Press `q` or `Esc` to leave.
 
-The CLI can also play through `gotg-server`. Start the server, then run `cargo run -p gotg-cli`. Press `n` to create a room or set `GOTG_ROOM_CODE` to an existing room and press `j` to join it. Set `GOTG_SERVER` to change the default `http://127.0.0.1:3000` address. The CLI displays the room code for the other player; deployments and moves are sent through the server's versioned WebSocket protocol.
+The CLI can also play through `gotg-server`. Start the server, then run `cargo run -p gotg-cli`. Press `n` to create a room or set `GOTG_ROOM_CODE` to an existing room and press `j` to join it. CLI arguments override environment settings: `--server URL`, `--room CODE`, and `--first-player white|black`. The matching environment variables are `GOTG_SERVER`, `GOTG_ROOM_CODE`, and `GOTG_FIRST_PLAYER`. The CLI displays the room code for the other player; deployments and moves are sent through the server's versioned WebSocket protocol.
+
+The native desktop client reads `GOTG_FIRST_PLAYER=white|black` for its initial first-move selection. The browser client accepts `?first_player=white` or `?first_player=black` in its URL.
 
 ## Native desktop and browser clients
 
@@ -28,7 +30,7 @@ Build the WebAssembly browser client with `crates/gotg-web/build.sh`, then serve
 cargo run -p gotg-server
 ```
 
-The server listens on `0.0.0.0:3000` by default. Set `GOTG_BIND` to choose another socket address. Room state is held in memory and is lost when the process exits.
+The server listens on `0.0.0.0:3000` by default. Set `GOTG_BIND` or pass `--bind ADDRESS` to choose another socket address; the command-line argument takes precedence. Enable lifecycle and protocol-type logs with `--verbose` or `VERBOSE=1`. Verbose logs omit reconnect tokens, deployments, and hidden ranks. Room state is held in memory and is lost when the process exits.
 
 Create a room and choose the first player:
 

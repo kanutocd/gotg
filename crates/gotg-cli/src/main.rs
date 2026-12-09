@@ -4,8 +4,8 @@ use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
 use gotg_client::{
-    place_deployment_piece, randomize_deployment, ClientSession, ClientStatus, DeploymentError,
-    HotSeatSetup,
+    place_deployment_piece, randomize_deployment, ClientConfig, ClientSession, ClientStatus,
+    DeploymentError, HotSeatSetup,
 };
 use gotg_core::ROSTER;
 use gotg_protocol::{
@@ -41,6 +41,7 @@ struct App {
     network: Option<gotg_client::NetworkConnection>,
     network_player: Option<Player>,
     room_code: Option<String>,
+    config: ClientConfig,
 }
 
 impl App {
@@ -55,6 +56,7 @@ impl App {
             network: None,
             network_player: None,
             room_code: None,
+            config: ClientConfig::default(),
         }
     }
 
@@ -66,11 +68,11 @@ impl App {
             Screen::FirstTurn => match key {
                 KeyCode::Char('n') => self.start_network(None),
                 KeyCode::Char('j') => {
-                    let room = std::env::var("GOTG_ROOM_CODE").unwrap_or_default();
-                    if room.is_empty() {
+                    let room = self.config.room_code.clone();
+                    if room.is_none() {
                         self.notice = "Set GOTG_ROOM_CODE to the room code, then press j.".into();
                     } else {
-                        self.start_network(Some(room));
+                        self.start_network(room);
                     }
                 }
                 KeyCode::Left | KeyCode::Right => {
@@ -188,9 +190,11 @@ impl App {
     }
 
     fn start_network(&mut self, room: Option<String>) {
-        let base = std::env::var("GOTG_SERVER").unwrap_or_else(|_| "http://127.0.0.1:3000".into());
-        match gotg_client::NetworkConnection::open(&base, room.as_deref(), self.setup.first_player)
-        {
+        match gotg_client::NetworkConnection::open(
+            &self.config.server_url,
+            room.as_deref(),
+            self.setup.first_player,
+        ) {
             Ok(network) => {
                 self.network_player = Some(network.credentials.player);
                 self.room_code = Some(network.credentials.room_code.clone());
@@ -320,20 +324,23 @@ impl App {
 }
 
 fn main() -> io::Result<()> {
+    let config = ClientConfig::from_env_and_args().map_err(io::Error::other)?;
     enable_raw_mode()?;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen)?;
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
-    let result = run(&mut terminal);
+    let result = run(&mut terminal, config);
     disable_raw_mode()?;
     execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
     terminal.show_cursor()?;
     result
 }
 
-fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> io::Result<()> {
+fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>, config: ClientConfig) -> io::Result<()> {
     let mut app = App::new();
+    app.config = config.clone();
+    app.setup.first_player = config.first_player;
     loop {
         app.poll_network();
         terminal.draw(|frame| draw(frame, &app))?;

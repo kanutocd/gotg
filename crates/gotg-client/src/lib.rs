@@ -225,6 +225,89 @@ pub enum ClientMode {
     Network,
 }
 
+/// Common client startup settings; browsers apply URL query overrides in their JS shell.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ClientConfig {
+    pub server_url: String,
+    pub room_code: Option<String>,
+    pub first_player: Player,
+}
+
+impl Default for ClientConfig {
+    fn default() -> Self {
+        Self {
+            server_url: "http://127.0.0.1:3000".into(),
+            room_code: None,
+            first_player: Player::White,
+        }
+    }
+}
+
+impl ClientConfig {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn from_env_and_args() -> Result<Self, String> {
+        let mut config = Self {
+            server_url: std::env::var("GOTG_SERVER").unwrap_or_else(|_| Self::default().server_url),
+            room_code: std::env::var("GOTG_ROOM_CODE").ok(),
+            first_player: match std::env::var("GOTG_FIRST_PLAYER").as_deref() {
+                Ok("black") | Ok("Black") => Player::Black,
+                Ok("white") | Ok("White") | Err(_) => Player::White,
+                Ok(value) => return Err(format!("Invalid GOTG_FIRST_PLAYER: {value}")),
+            },
+        };
+        let mut args = std::env::args().skip(1);
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "--server" => {
+                    config.server_url = args
+                        .next()
+                        .ok_or_else(|| format!("Missing value after {arg}"))?;
+                }
+                "--room" => {
+                    config.room_code = Some(
+                        args.next()
+                            .ok_or_else(|| format!("Missing value after {arg}"))?,
+                    );
+                }
+                "--first-player" => {
+                    config.first_player = match args
+                        .next()
+                        .ok_or_else(|| format!("Missing value after {arg}"))?
+                        .to_lowercase()
+                        .as_str()
+                    {
+                        "white" => Player::White,
+                        "black" => Player::Black,
+                        other => return Err(format!("Invalid first player: {other}")),
+                    };
+                }
+                "--help" | "-h" => {
+                    println!("gotg-cli [--server URL] [--room CODE] [--first-player white|black]\nEnvironment: GOTG_SERVER, GOTG_ROOM_CODE, GOTG_FIRST_PLAYER");
+                    std::process::exit(0);
+                }
+                other => return Err(format!("Unknown argument: {other}")),
+            }
+        }
+        Ok(config)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn from_env() -> Self {
+        Self {
+            server_url: std::env::var("GOTG_SERVER").unwrap_or_else(|_| Self::default().server_url),
+            room_code: std::env::var("GOTG_ROOM_CODE").ok(),
+            first_player: match std::env::var("GOTG_FIRST_PLAYER")
+                .unwrap_or_default()
+                .to_lowercase()
+                .as_str()
+            {
+                "black" => Player::Black,
+                _ => Player::White,
+            },
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ClientStatus {
     Connecting,

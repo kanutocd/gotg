@@ -56,6 +56,8 @@ function render() {
   app.setAttribute("aria-busy", "false");
   if (current.phase === "setup") {
     app.innerHTML = `<section class="setup"><h2>Set up a match</h2><p>Each player secretly places 21 pieces in their home rows. Pass the device between private deployment screens.</p><div class="controls"><label>First move<select id="first-player"><option>White</option><option>Black</option></select></label><button class="primary" id="start">Begin deployment</button></div></section>`;
+    const requestedFirst = new URLSearchParams(window.location.search).get("first_player");
+    if (requestedFirst?.toLowerCase() === "black") app.querySelector("#first-player").value = "Black";
     app.querySelector("#start").addEventListener("click", () => { game.start(app.querySelector("#first-player").value); render(); });
   } else if (current.phase === "handoff") {
     app.innerHTML = `<section class="handoff"><h2>Pass the device to ${current.player}</h2><p>The board and ranks are covered until the next player is ready.</p><button class="primary" id="ready">Ready — reveal my view</button></section>`;

@@ -1,7 +1,7 @@
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
 use gotg_client::{
-    place_deployment_piece, randomize_deployment, ClientSession, ClientStatus, DeploymentError,
-    HotSeatSetup,
+    place_deployment_piece, randomize_deployment, ClientConfig, ClientSession, ClientStatus,
+    DeploymentError, HotSeatSetup,
 };
 use gotg_protocol::{
     ChallengeResult, ClientCommand, MaskedPiece, Piece, Player, Position, ViewGameState, ROSTER,
@@ -46,7 +46,10 @@ impl GameApp {
         }
         Self {
             screen: Screen::FirstTurn,
-            setup: HotSeatSetup::default(),
+            setup: HotSeatSetup {
+                first_player: ClientConfig::from_env().first_player,
+                ..HotSeatSetup::default()
+            },
             session: None,
             selected: None,
             notice: "Choose who moves first, then deploy your army.".into(),

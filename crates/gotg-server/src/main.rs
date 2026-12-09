@@ -22,6 +22,13 @@ use tokio::{net::TcpListener, sync::mpsc};
 #[derive(Clone, Default)]
 struct AppState {
     rooms: Arc<Mutex<RoomManager>>,
+    verbose: bool,
+}
+
+fn verbose(state: &AppState, message: impl std::fmt::Display) {
+    if state.verbose {
+        eprintln!("[gotg-server] {message}");
+    }
 }
 
 async fn health() -> impl IntoResponse {
@@ -45,7 +52,16 @@ async fn create_room(
 ) -> Response {
     match state.rooms.lock() {
         Ok(mut rooms) => match rooms.create(request) {
-            Ok(credentials) => (StatusCode::CREATED, Json(credentials)).into_response(),
+            Ok(credentials) => {
+                verbose(
+                    &state,
+                    format!(
+                        "created room {} for {:?}",
+                        credentials.room_code, credentials.player
+                    ),
+                );
+                (StatusCode::CREATED, Json(credentials)).into_response()
+            }
             Err(gotg_server::RoomError::UnsupportedVersion) => {
                 StatusCode::BAD_REQUEST.into_response()
             }
@@ -59,7 +75,16 @@ async fn create_room(
 async fn join_room(Path(code): Path<String>, State(state): State<AppState>) -> Response {
     match state.rooms.lock() {
         Ok(mut rooms) => match rooms.join(&code) {
-            Ok(credentials) => (StatusCode::CREATED, Json(credentials)).into_response(),
+            Ok(credentials) => {
+                verbose(
+                    &state,
+                    format!(
+                        "player {:?} joined room {}",
+                        credentials.player, credentials.room_code
+                    ),
+                );
+                (StatusCode::CREATED, Json(credentials)).into_response()
+            }
             Err(gotg_server::RoomError::NotFound) => StatusCode::NOT_FOUND.into_response(),
             Err(gotg_server::RoomError::Full) => StatusCode::CONFLICT.into_response(),
             Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -93,6 +118,10 @@ async fn serve_socket(mut socket: WebSocket, state: AppState, code: String, toke
         Err(_) => return,
     };
     let Ok((player, generation, initial_event)) = connection else {
+        verbose(
+            &state,
+            format!("rejected WebSocket connection for room {code}"),
+        );
         let _ = send_event(
             &mut socket,
             ServerEvent::Error {
@@ -103,6 +132,10 @@ async fn serve_socket(mut socket: WebSocket, state: AppState, code: String, toke
         let _ = socket.close().await;
         return;
     };
+    verbose(
+        &state,
+        format!("player {player:?} connected to room {code}"),
+    );
     if send_event(&mut socket, initial_event).await.is_err() {
         disconnect(&state, &code, player, generation);
         return;
@@ -111,7 +144,10 @@ async fn serve_socket(mut socket: WebSocket, state: AppState, code: String, toke
     loop {
         tokio::select! {
             event = receiver.recv() => match event {
-                Some(event) => if send_event(&mut socket, event).await.is_err() { break; },
+                Some(event) => {
+                    verbose(&state, format!("room {code} sent {} to {player:?}", event_name(&event)));
+                    if send_event(&mut socket, event).await.is_err() { break; }
+                },
                 None => break,
             },
             incoming = socket.next() => match incoming {
@@ -123,6 +159,7 @@ async fn serve_socket(mut socket: WebSocket, state: AppState, code: String, toke
                             continue;
                         }
                     };
+                    verbose(&state, format!("room {code} received {} from {player:?}", command_name(&message.command)));
                     let events = match state.rooms.lock() {
                         Ok(mut rooms) => rooms.submit(&code, player, generation, message),
                         Err(_) => break,
@@ -139,6 +176,30 @@ async fn serve_socket(mut socket: WebSocket, state: AppState, code: String, toke
         }
     }
     disconnect(&state, &code, player, generation);
+    verbose(
+        &state,
+        format!("player {player:?} disconnected from room {code}"),
+    );
+}
+
+fn command_name(command: &gotg_protocol::ClientCommand) -> &'static str {
+    match command {
+        gotg_protocol::ClientCommand::Deploy { .. } => "deploy",
+        gotg_protocol::ClientCommand::Move { .. } => "move",
+        gotg_protocol::ClientCommand::OfferDraw => "offer_draw",
+        gotg_protocol::ClientCommand::RespondDraw { .. } => "respond_draw",
+    }
+}
+
+fn event_name(event: &ServerEvent) -> &'static str {
+    match event {
+        ServerEvent::DeploymentRequired => "deployment_required",
+        ServerEvent::SetupAccepted => "setup_accepted",
+        ServerEvent::WaitingForOpponent => "waiting_for_opponent",
+        ServerEvent::View { .. } => "player_view",
+        ServerEvent::ChallengeResolved { .. } => "challenge_resolved",
+        ServerEvent::Error { .. } => "error",
+    }
 }
 
 async fn send_event(socket: &mut WebSocket, event: ServerEvent) -> Result<(), ()> {
@@ -154,10 +215,55 @@ fn disconnect(state: &AppState, code: &str, player: gotg_core::Player, generatio
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let address = std::env::var("GOTG_BIND").unwrap_or_else(|_| "0.0.0.0:3000".into());
+    let config = ServerConfig::from_env_and_args()?;
+    let address = config.bind_address;
+    if config.verbose {
+        eprintln!("[gotg-server] listening on {address}");
+    }
     let listener = TcpListener::bind(address).await?;
-    axum::serve(listener, app(AppState::default())).await?;
+    axum::serve(
+        listener,
+        app(AppState {
+            verbose: config.verbose,
+            ..AppState::default()
+        }),
+    )
+    .await?;
     Ok(())
+}
+
+struct ServerConfig {
+    bind_address: String,
+    verbose: bool,
+}
+
+impl ServerConfig {
+    fn from_env_and_args() -> anyhow::Result<Self> {
+        let mut bind_address = std::env::var("GOTG_BIND").unwrap_or_else(|_| "0.0.0.0:3000".into());
+        let mut verbose = std::env::var("VERBOSE").is_ok_and(|value| value == "1");
+        let mut args = std::env::args().skip(1);
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "--bind" | "-b" => {
+                    bind_address = args
+                        .next()
+                        .ok_or_else(|| anyhow::anyhow!("missing address after {arg}"))?;
+                }
+                "--verbose" => verbose = true,
+                "--help" | "-h" => {
+                    println!(
+                    "gotg-server [--bind ADDRESS] [--verbose]\nEnvironment: GOTG_BIND (default 0.0.0.0:3000), VERBOSE=1"
+                );
+                    std::process::exit(0);
+                }
+                other => anyhow::bail!("unknown argument: {other}"),
+            }
+        }
+        Ok(Self {
+            bind_address,
+            verbose,
+        })
+    }
 }
 
 fn app(state: AppState) -> Router {
@@ -241,6 +347,7 @@ mod tests {
         let black = manager.join(&white.room_code).expect("join room");
         let state = AppState {
             rooms: Arc::new(Mutex::new(manager)),
+            verbose: false,
         };
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
