@@ -1,0 +1,11 @@
+/* Keep wide architecture and API pages readable on large screens. */
+.md-grid {
+  max-width: none;
+}
+
+.md-typeset a[target="_blank"]::after {
+  content: " ↗";
+  font-size: 0.85em;
+  vertical-align: super;
+  opacity: 0.7;
+}

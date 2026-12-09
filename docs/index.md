@@ -25,5 +25,5 @@ sends each player a view with opposing ranks hidden.
 
 !!! tip "Just want to try the browser client?"
 
-    [Open the browser demo](demo/web) when the demo has been published with the
+    [Open the browser demo](demo/web "Opens in another tab"){:target="_blank" rel="noopener"} when the demo has been published with the
     documentation site. It supports local hot-seat play without a game server.

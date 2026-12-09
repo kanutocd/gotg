@@ -9,7 +9,7 @@ The browser client can be hosted as a static site. Its **Local hot-seat** mode
 runs entirely in the browser and does not need a game server.
 
 When this documentation site is published with the demo files, open the
-[Game of the Generals demo](demo/web). For local use, build and serve the client
+[Game of the Generals demo](demo/web "Opens in another tab"){:target="_blank" rel="noopener"}. For local use, build and serve the client
 from the repository:
 
 ```bash

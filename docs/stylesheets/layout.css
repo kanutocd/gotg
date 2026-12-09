@@ -1,4 +1,0 @@
-/* Keep wide architecture and API pages readable on large screens. */
-.md-grid {
-  max-width: none;
-}

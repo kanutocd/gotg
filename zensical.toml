@@ -21,7 +21,7 @@ nav = [
 ]
 
 extra_javascript = ["javascripts/mermaid.mjs", "javascripts/mermaid-panzoom.js"]
-extra_css        = ["stylesheets/layout.css", "stylesheets/mermaid-panzoom.css"]
+extra_css        = ["stylesheets/extra.css", "stylesheets/mermaid-panzoom.css"]
 
 [project.theme]
 variant = "classic"
