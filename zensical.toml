@@ -1,0 +1,98 @@
+[project]
+site_name        = "Game of the Generals"
+site_url         = "https://kanutocd.github.io/gotg"
+site_description = "How to play Salpakan locally, in the browser, or online with Game of the Generals clients."
+site_author      = "Kenneth C. Demanawa"
+copyright        = "Copyright &copy; 2026 Kenneth C. Demanawa"
+repo_url         = "https://github.com/kanutocd/gotg"
+repo_name        = "kanutocd/gotg"
+docs_dir         = "docs"
+site_dir         = "site"
+edit_uri         = ""
+strict           = true
+
+nav = [
+  { "Overview" = "index.md" },
+  { "Quick start" = "quickstart.md" },
+  { "Rules" = "rules.md" },
+  { "Browser demo" = "browser-demo.md" },
+  { "Online play and operations" = "operations.md" },
+  { "Development" = "development.md" },
+]
+
+extra_javascript = ["javascripts/mermaid.mjs", "javascripts/mermaid-panzoom.js"]
+extra_css        = ["stylesheets/layout.css", "stylesheets/mermaid-panzoom.css"]
+
+[project.theme]
+variant = "classic"
+language = "en"
+features = [
+  "announce.dismiss",
+  "content.code.copy",
+  "content.code.select",
+  "content.footnote.tooltips",
+  "navigation.instant",
+  "navigation.tracking",
+  "navigation.expand",
+  "navigation.footer",
+  "navigation.path",
+  "search.highlight",
+  "search.suggest",
+  "header.autohide",
+]
+
+[project.theme.icon]
+repo = "fontawesome/brands/github"
+
+[[project.theme.palette]]
+media       = "(prefers-color-scheme: light)"
+scheme      = "default"
+primary     = "indigo"
+toggle.icon = "lucide/moon"
+toggle.name = "Switch to dark mode"
+
+[[project.theme.palette]]
+media       = "(prefers-color-scheme: dark)"
+scheme      = "slate"
+primary     = "blue"
+toggle.icon = "lucide/sun"
+toggle.name = "Switch to light mode"
+
+[project.markdown_extensions]
+admonition = {}
+meta = {}
+pymdownx.highlight.anchor_linenums = true
+pymdownx.inlinehilite = {}
+pymdownx.superfences.custom_fences = [
+  { name = "mermaid", class = "mermaid", format = "pymdownx.superfences.fence_code_format" },
+]
+pymdownx.tabbed.alternate_style = true
+abbr = {}
+attr_list = {}
+def_list = {}
+footnotes = {}
+md_in_html = {}
+toc.permalink = true
+pymdownx.arithmatex.generic = true
+pymdownx.betterem = {}
+pymdownx.caret = {}
+pymdownx.details = {}
+pymdownx.emoji.emoji_generator = "zensical.extensions.emoji.to_svg"
+pymdownx.emoji.emoji_index = "zensical.extensions.emoji.twemoji"
+pymdownx.highlight.line_spans = "__span"
+pymdownx.highlight.pygments_lang_class = true
+pymdownx.keys = {}
+pymdownx.magiclink = {}
+pymdownx.mark = {}
+pymdownx.smartsymbols = {}
+
+[project.markdown_extensions.pymdownx.blocks.caption]
+
+[project.markdown_extensions.pymdownx.tasklist]
+custom_checkbox = true
+
+[project.markdown_extensions.tables]
+
+[project.plugins.glightbox]
+auto_caption = true
+auto_themed  = true
