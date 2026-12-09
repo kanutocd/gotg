@@ -633,11 +633,45 @@ impl eframe::App for GameApp {
 }
 
 fn main() -> eframe::Result {
+    let viewport = app_icon()
+        .map(|icon| egui::ViewportBuilder::default().with_icon(icon))
+        .unwrap_or_default();
     eframe::run_native(
         "Game of the Generals",
-        eframe::NativeOptions::default(),
+        eframe::NativeOptions {
+            viewport,
+            ..Default::default()
+        },
         Box::new(|cc| Ok(Box::new(GameApp::new(cc)))),
     )
+}
+
+fn app_icon() -> Option<egui::IconData> {
+    let mut rgba = vec![0; 64 * 64 * 4];
+    let image = egui_extras::image::load_svg_bytes_with_size(
+        include_bytes!("../../../assets/pieces/GotG-001W.svg"),
+        egui::SizeHint::Size {
+            width: 64,
+            height: 64,
+            maintain_aspect_ratio: true,
+        },
+        &Default::default(),
+    )
+    .ok()?;
+    let size = image.resolution();
+    let left = (64 - size[0]) / 2;
+    let top = (64 - size[1]) / 2;
+    for (index, pixel) in image.pixels().iter().enumerate() {
+        let x = left + index % size[0];
+        let y = top + index / size[0];
+        let offset = (y * 64 + x) * 4;
+        rgba[offset..offset + 4].copy_from_slice(&pixel.to_srgba_unmultiplied());
+    }
+    Some(egui::IconData {
+        rgba,
+        width: 64,
+        height: 64,
+    })
 }
 
 fn asset_name(piece: Piece, player: Player) -> &'static str {

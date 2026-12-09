@@ -64,6 +64,23 @@ h1 {
   font-weight: 500;
 }
 
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.brand-mark {
+  display: flex;
+  flex: 0 0 auto;
+}
+
+.brand-mark img {
+  display: block;
+  width: 42px;
+  height: 28px;
+}
+
 a[target="_blank"]::after {
   content: " ↗";
   font-size: 0.85em;
