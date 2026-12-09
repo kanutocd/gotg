@@ -1,19 +1,25 @@
 name: documentation
 
 on:
-  push:
-    branches: [main]
   pull_request:
   workflow_dispatch:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   build:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
       - uses: actions/setup-python@v7
         with:
           python-version: "3.x"
@@ -22,9 +28,28 @@ jobs:
           python3 -m venv .venv-zensical
           .venv-zensical/bin/python -m pip install --requirement requirements-zensical.txt
       - name: Build documentation
-        run: |
-          .venv-zensical/bin/zensical build --clean --strict
-          ./crates/gotg-web/build.sh && mkdir -p ./site/demo && cp -R crates/gotg-web/web site/demo/web
+        run: .venv-zensical/bin/zensical build --clean --strict
+      - name: Download browser demo from CI
+        if: github.event_name == 'workflow_run'
+        uses: actions/download-artifact@v4
+        with:
+          name: gotg-web-demo
+          path: crates/gotg-web/web
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install Rust for local demo build
+        if: github.event_name != 'workflow_run'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Install wasm-bindgen CLI for local demo build
+        if: github.event_name != 'workflow_run'
+        run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
+      - name: Build browser demo for pull requests and manual runs
+        if: github.event_name != 'workflow_run'
+        run: ./crates/gotg-web/build.sh
+      - name: Add browser demo to Pages site
+        run: mkdir -p site/demo && cp -R crates/gotg-web/web site/demo/web
       - name: Upload built documentation
         uses: actions/upload-artifact@v7
         with:
@@ -34,7 +59,11 @@ jobs:
           retention-days: 1
 
   deploy:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: >-
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_branch == 'main') ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     needs: build
     runs-on: ubuntu-24.04
     permissions:

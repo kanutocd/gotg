@@ -44,3 +44,14 @@ jobs:
 
       - name: Check browser JavaScript syntax
         run: node --check crates/gotg-web/web/ui.js
+
+      - name: Build gotg-web/web demo
+        run: ./crates/gotg-web/build.sh
+
+      - name: Upload gotg-web/web demo
+        uses: actions/upload-artifact@v4
+        with:
+          name: gotg-web-demo
+          path: crates/gotg-web/web/
+          if-no-files-found: error
+          retention-days: 1
