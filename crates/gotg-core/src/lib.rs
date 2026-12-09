@@ -222,12 +222,9 @@ impl BoardState {
         let mut ids = BTreeMap::new();
         let mut squares = std::collections::BTreeSet::new();
         for p in placements {
-            if p.position.row >= ROWS
-                || p.position.col >= COLS
-                || !p.owner.home(p.position.row)
-                || !squares.insert(p.position)
-                || ids.insert(p.id, p.clone()).is_some()
-            {
+            // Per-player validation above checked bounds, home zone, and within-army overlap.
+            // This pass checks cross-player overlap and globally unique piece IDs.
+            if !squares.insert(p.position) || ids.insert(p.id, p.clone()).is_some() {
                 return Err(GameError::InvalidSetupPosition);
             }
         }
@@ -567,6 +564,13 @@ mod tests {
         duplicate_square[1].position = duplicate_square[0].position;
         assert_eq!(
             BoardState::setup(duplicate_square, Player::White),
+            Err(GameError::InvalidSetupPosition)
+        );
+
+        let mut cross_player_overlap = full_setup();
+        cross_player_overlap[21].position = cross_player_overlap[0].position;
+        assert_eq!(
+            BoardState::setup(cross_player_overlap, Player::White),
             Err(GameError::InvalidSetupPosition)
         );
 
