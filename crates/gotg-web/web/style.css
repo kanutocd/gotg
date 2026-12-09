@@ -222,6 +222,11 @@ button:disabled {
   filter: brightness(1.12);
 }
 
+.square.drag-target.drag-hover {
+  box-shadow: inset 0 0 0 4px #4aa3df;
+  filter: brightness(1.25) saturate(1.15);
+}
+
 .square img {
   display: block;
   width: 100%;

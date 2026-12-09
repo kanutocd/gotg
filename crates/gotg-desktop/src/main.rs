@@ -307,10 +307,28 @@ impl GameApp {
                         *at == position && *owner == view.viewer && rank.is_some()
                     }) && matches!(&view.state, ViewGameState::InProgress { turn, .. } if *turn == view.viewer)
                 });
-                if response.hovered() {
-                    let cursor = if self.drag_from.is_some()
-                        && ui.input(|input| input.pointer.primary_down())
-                    {
+                let pointer_over_cell = ui.input(|input| {
+                    input
+                        .pointer
+                        .interact_pos()
+                        .is_some_and(|pointer| cell_rect.contains(pointer))
+                });
+                let pointer_down = ui.input(|input| input.pointer.primary_down());
+                if legal_target && dragging.is_some() && pointer_over_cell && pointer_down {
+                    painter.rect_filled(
+                        cell_rect.shrink(5.0),
+                        3.0,
+                        Color32::from_rgba_unmultiplied(35, 145, 225, 125),
+                    );
+                    painter.rect_stroke(
+                        cell_rect.shrink(3.0),
+                        3.0,
+                        Stroke::new(3.0, Color32::LIGHT_BLUE),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                if response.hovered() || pointer_over_cell {
+                    let cursor = if self.drag_from.is_some() && pointer_down {
                         egui::CursorIcon::Grabbing
                     } else if draggable {
                         egui::CursorIcon::Grab

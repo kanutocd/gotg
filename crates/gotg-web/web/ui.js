@@ -138,7 +138,7 @@ function render() {
     app.innerHTML = `<section class="match"><div class="board-wrap">${boardMarkup(view, [])}</div><aside class="side-panel"><h2>Your view: ${view.viewer}</h2><p>${status ? `${status.turn} to move` : "Game over"}</p><div class="controls">${status?.pending_draw ? `<button id="accept">Accept draw</button><button id="decline">Decline draw</button>` : `<button id="draw">Offer draw</button>`}</div><p class="notice">${escapeHtml(current.notice)}</p><p>Click one of your pieces, then an adjacent square.</p>${view.state.Finished ? `<strong>Result: ${JSON.stringify(view.state.Finished)}</strong>` : ""}</aside></section>`;
     const squares = [...app.querySelectorAll(".square")];
     const clearDrag = () => {
-      squares.forEach((square) => square.classList.remove("drag-source", "drag-target"));
+      squares.forEach((square) => square.classList.remove("drag-source", "drag-target", "drag-hover"));
       activeDrag = null;
     };
     squares.forEach((button) => {
@@ -155,9 +155,10 @@ function render() {
         button.setPointerCapture(event.pointerId);
       });
       button.addEventListener("pointermove", (event) => {
-        if (activeDrag?.source === button && Math.hypot(event.clientX - activeDrag.startX, event.clientY - activeDrag.startY) > 6) {
-          activeDrag.moved = true;
-        }
+        if (activeDrag?.source !== button) return;
+        if (Math.hypot(event.clientX - activeDrag.startX, event.clientY - activeDrag.startY) > 6) activeDrag.moved = true;
+        const target = document.elementFromPoint(event.clientX, event.clientY)?.closest(".square");
+        squares.forEach((square) => square.classList.toggle("drag-hover", square === target && square.classList.contains("drag-target")));
       });
       button.addEventListener("pointerup", (event) => {
         if (!activeDrag) return;
