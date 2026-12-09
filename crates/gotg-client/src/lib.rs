@@ -25,6 +25,26 @@ pub enum DeploymentError {
     Complete,
 }
 
+/// Returns whether a visible piece can be dropped on a destination in the current player view.
+/// This is UI guidance only; the authoritative game or server still validates submitted moves.
+pub fn is_legal_move_destination(view: &PlayerView, from: Position, to: Position) -> bool {
+    let is_turn =
+        matches!(&view.state, ViewGameState::InProgress { turn, .. } if *turn == view.viewer);
+    let source_is_visible = view.pieces.iter().any(|piece| {
+        piece.position == from
+            && piece.owner == view.viewer
+            && matches!(piece.piece, gotg_core::MaskedPiece::Visible(_))
+    });
+    let destination_is_friendly = view
+        .pieces
+        .iter()
+        .any(|piece| piece.position == to && piece.owner == view.viewer);
+    is_turn
+        && source_is_visible
+        && from.row.abs_diff(to.row) + from.col.abs_diff(to.col) == 1
+        && !destination_is_friendly
+}
+
 /// Shared hot-seat setup data used by the terminal, desktop, and browser frontends.
 pub struct HotSeatSetup {
     pub first_player: Player,

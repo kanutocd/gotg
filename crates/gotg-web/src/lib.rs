@@ -1,6 +1,6 @@
 use gotg_client::{
-    place_deployment_piece, randomize_deployment, ClientSession, ClientStatus, DeploymentError,
-    HotSeatSetup,
+    is_legal_move_destination, place_deployment_piece, randomize_deployment, ClientSession,
+    ClientStatus, DeploymentError, HotSeatSetup,
 };
 use gotg_protocol::{ChallengeResult, ClientCommand, Player, Position, ViewGameState, ROSTER};
 use wasm_bindgen::prelude::*;
@@ -162,6 +162,19 @@ impl WebGame {
             return;
         };
         self.command(ClientCommand::Move { from, to });
+    }
+
+    pub fn can_move_to(&self, from_row: u8, from_col: u8, to_row: u8, to_col: u8) -> bool {
+        let (Some(from), Some(to)) = (
+            Position::new(from_row, from_col),
+            Position::new(to_row, to_col),
+        ) else {
+            return false;
+        };
+        self.session
+            .as_ref()
+            .and_then(ClientSession::view)
+            .is_some_and(|view| is_legal_move_destination(view, from, to))
     }
 
     pub fn offer_draw(&mut self) {

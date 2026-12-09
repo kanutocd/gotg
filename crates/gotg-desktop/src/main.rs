@@ -1,7 +1,8 @@
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
 use gotg_client::{
-    place_deployment_piece, randomize_deployment, ClientConfig, ClientSession, ClientStartupMode,
-    ClientStatus, DeploymentError, HotSeatSetup, NetworkConnection,
+    is_legal_move_destination, place_deployment_piece, randomize_deployment, ClientConfig,
+    ClientSession, ClientStartupMode, ClientStatus, DeploymentError, HotSeatSetup,
+    NetworkConnection,
 };
 use gotg_protocol::{
     ChallengeResult, ClientCommand, MaskedPiece, Piece, Player, Position, ViewGameState, ROSTER,
@@ -23,6 +24,7 @@ struct GameApp {
     setup: HotSeatSetup,
     session: Option<ClientSession>,
     selected: Option<Position>,
+    drag_from: Option<Position>,
     notice: String,
     textures: BTreeMap<(Player, Piece), TextureHandle>,
     config: ClientConfig,
@@ -58,6 +60,7 @@ impl GameApp {
             },
             session: None,
             selected: None,
+            drag_from: None,
             notice: "Choose who moves first, then deploy your army.".into(),
             textures,
             room_code_input: config.room_code.clone().unwrap_or_default(),
@@ -202,13 +205,15 @@ impl GameApp {
         ui: &mut egui::Ui,
         pieces: &[(Position, Player, Option<Piece>)],
         cursor: Option<Position>,
-    ) -> Option<Position> {
+        view: Option<&gotg_protocol::PlayerView>,
+    ) -> (Option<Position>, Option<(Position, Position)>) {
         let available = ui.available_size();
         let cell = (available.x.min(available.y * 9.0 / 8.0) / 9.0).clamp(36.0, 72.0);
         let board_size = Vec2::new(cell * 9.0, cell * 8.0);
         let (rect, _) = ui.allocate_exact_size(board_size, Sense::hover());
         let painter = ui.painter_at(rect);
         let mut clicked = None;
+        let mut dropped = None;
         for row_from_top in 0..8 {
             for col in 0..9 {
                 let position = Position {
@@ -236,6 +241,31 @@ impl GameApp {
                         cell_rect.shrink(2.0),
                         0.0,
                         Stroke::new(3.0, Color32::GOLD),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                if self.drag_from == Some(position) {
+                    painter.rect_stroke(
+                        cell_rect.shrink(2.0),
+                        0.0,
+                        Stroke::new(4.0, Color32::GOLD),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                let dragging = self.drag_from;
+                let legal_target = dragging.is_some_and(|from| {
+                    view.is_some_and(|view| is_legal_move_destination(view, from, position))
+                });
+                if legal_target {
+                    painter.rect_filled(
+                        cell_rect.shrink(5.0),
+                        3.0,
+                        Color32::from_rgba_unmultiplied(60, 190, 90, 100),
+                    );
+                    painter.rect_stroke(
+                        cell_rect.shrink(3.0),
+                        3.0,
+                        Stroke::new(3.0, Color32::LIGHT_GREEN),
                         egui::StrokeKind::Inside,
                     );
                 }
@@ -267,19 +297,45 @@ impl GameApp {
                         );
                     }
                 }
-                if ui
-                    .interact(
-                        cell_rect,
-                        ui.scope_id().with((row_from_top, col)),
-                        Sense::click(),
-                    )
-                    .clicked()
+                let response = ui.interact(
+                    cell_rect,
+                    ui.scope_id().with((row_from_top, col)),
+                    Sense::click_and_drag(),
+                );
+                if response.drag_started()
+                    && view.is_some_and(|view| {
+                        pieces.iter().any(|(at, owner, rank)| {
+                            *at == position && *owner == view.viewer && rank.is_some()
+                        }) && matches!(&view.state, ViewGameState::InProgress { turn, .. } if *turn == view.viewer)
+                    })
                 {
+                    self.drag_from = Some(position);
+                }
+                if response.clicked() {
                     clicked = Some(position);
+                }
+                if response.drag_stopped() {
+                    if let (Some(from), Some(pointer)) = (
+                        self.drag_from,
+                        ui.input(|input| input.pointer.interact_pos()),
+                    ) {
+                        let col = ((pointer.x - rect.min.x) / cell).floor() as i32;
+                        let row_from_top = ((pointer.y - rect.min.y) / cell).floor() as i32;
+                        if (0..9).contains(&col) && (0..8).contains(&row_from_top) {
+                            let to = Position {
+                                row: (7 - row_from_top) as u8,
+                                col: col as u8,
+                            };
+                            if view.is_some_and(|view| is_legal_move_destination(view, from, to)) {
+                                dropped = Some((from, to));
+                            }
+                        }
+                    }
+                    self.drag_from = None;
                 }
             }
         }
-        clicked
+        (clicked, dropped)
     }
 }
 
@@ -367,7 +423,7 @@ impl eframe::App for GameApp {
                                 .iter()
                                 .map(|item| (item.position, player, Some(item.piece)))
                                 .collect();
-                            if let Some(position) = self.board(ui, &cells, None) {
+                            if let Some(position) = self.board(ui, &cells, None, None).0 {
                                 match place_deployment_piece(
                                     &mut self.setup.deployments,
                                     player,
@@ -448,7 +504,9 @@ impl eframe::App for GameApp {
                         });
                     }
                     Screen::Playing | Screen::Finished => {
-                        if let Some(view) = self.session.as_ref().and_then(ClientSession::view) {
+                        if let Some(view) =
+                            self.session.as_ref().and_then(ClientSession::view).cloned()
+                        {
                             let pieces: Vec<_> = view
                                 .pieces
                                 .iter()
@@ -466,30 +524,39 @@ impl eframe::App for GameApp {
                             let viewer = view.viewer;
                             let state = view.state.clone();
                             ui.horizontal_top(|ui| {
-                                if let Some(position) = self.board(ui, &pieces, self.selected) {
-                                    match self.selected.take() {
-                                        Some(from) => {
-                                            self.command(ClientCommand::Move { from, to: position })
+                                let (clicked, dropped) =
+                                    self.board(ui, &pieces, self.selected, Some(&view));
+                                if let Some((from, to)) = dropped {
+                                    self.selected = None;
+                                    self.command(ClientCommand::Move { from, to });
+                                }
+                                if dropped.is_none() {
+                                    if let Some(position) = clicked {
+                                        match self.selected.take() {
+                                            Some(from) => self.command(ClientCommand::Move {
+                                                from,
+                                                to: position,
+                                            }),
+                                            None => {
+                                                match &state {
+                                                    ViewGameState::InProgress { turn, .. }
+                                                        if *turn == viewer
+                                                            && pieces.iter().any(
+                                                                |(at, owner, rank)| {
+                                                                    *at == position
+                                                                        && *owner == viewer
+                                                                        && rank.is_some()
+                                                                },
+                                                            ) =>
+                                                    {
+                                                        self.selected = Some(position)
+                                                    }
+                                                    _ => self.notice =
+                                                        "Select one of your visible pieces first."
+                                                            .into(),
+                                                }
+                                            }
                                         }
-                                        None => match &state {
-                                            ViewGameState::InProgress { turn, .. }
-                                                if *turn == viewer
-                                                    && pieces.iter().any(
-                                                        |(at, owner, rank)| {
-                                                            *at == position
-                                                                && *owner == viewer
-                                                                && rank.is_some()
-                                                        },
-                                                    ) =>
-                                            {
-                                                self.selected = Some(position)
-                                            }
-                                            _ => {
-                                                self.notice =
-                                                    "Select one of your visible pieces first."
-                                                        .into()
-                                            }
-                                        },
                                     }
                                 }
                                 ui.add_space(20.0);

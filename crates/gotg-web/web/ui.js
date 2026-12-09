@@ -14,6 +14,8 @@ const shortNames = {
 const app = document.querySelector("#app");
 const notice = document.querySelector("#notice");
 let selected = null;
+let activeDrag = null;
+let suppressClickAfterDrag = false;
 let socket = null;
 let pendingPayload = null;
 let roomCode = new URLSearchParams(window.location.search).get("room") ?? "";
@@ -134,7 +136,48 @@ function render() {
     }
     const status = view.state.InProgress;
     app.innerHTML = `<section class="match"><div class="board-wrap">${boardMarkup(view, [])}</div><aside class="side-panel"><h2>Your view: ${view.viewer}</h2><p>${status ? `${status.turn} to move` : "Game over"}</p><div class="controls">${status?.pending_draw ? `<button id="accept">Accept draw</button><button id="decline">Decline draw</button>` : `<button id="draw">Offer draw</button>`}</div><p class="notice">${escapeHtml(current.notice)}</p><p>Click one of your pieces, then an adjacent square.</p>${view.state.Finished ? `<strong>Result: ${JSON.stringify(view.state.Finished)}</strong>` : ""}</aside></section>`;
-    app.querySelectorAll(".square").forEach((button) => button.addEventListener("click", () => {
+    const squares = [...app.querySelectorAll(".square")];
+    const clearDrag = () => {
+      squares.forEach((square) => square.classList.remove("drag-source", "drag-target"));
+      activeDrag = null;
+    };
+    squares.forEach((button) => {
+      button.addEventListener("pointerdown", (event) => {
+        const from = { row: Number(button.dataset.row), col: Number(button.dataset.col) };
+        const piece = view.pieces.find((item) => item.position.row === from.row && item.position.col === from.col);
+        if (!piece || piece.owner !== view.viewer || piece.piece.visibility !== "visible" || status?.turn !== view.viewer) return;
+        activeDrag = { from, source: button, startX: event.clientX, startY: event.clientY, moved: false };
+        button.classList.add("drag-source");
+        for (const target of squares) {
+          const to = { row: Number(target.dataset.row), col: Number(target.dataset.col) };
+          if (game.can_move_to(from.row, from.col, to.row, to.col)) target.classList.add("drag-target");
+        }
+        button.setPointerCapture(event.pointerId);
+      });
+      button.addEventListener("pointermove", (event) => {
+        if (activeDrag?.source === button && Math.hypot(event.clientX - activeDrag.startX, event.clientY - activeDrag.startY) > 6) {
+          activeDrag.moved = true;
+        }
+      });
+      button.addEventListener("pointerup", (event) => {
+        if (!activeDrag) return;
+        const { from, moved } = activeDrag;
+        const target = document.elementFromPoint(event.clientX, event.clientY)?.closest(".square");
+        const to = target && { row: Number(target.dataset.row), col: Number(target.dataset.col) };
+        const legal = moved && to && game.can_move_to(from.row, from.col, to.row, to.col);
+        clearDrag();
+        if (!moved) return;
+        suppressClickAfterDrag = true;
+        window.setTimeout(() => { suppressClickAfterDrag = false; }, 0);
+        if (legal) {
+          game.move_piece(from.row, from.col, to.row, to.col);
+          flushOutgoing();
+          render();
+        }
+      });
+      button.addEventListener("pointercancel", () => { if (activeDrag) clearDrag(); });
+      button.addEventListener("click", () => {
+      if (suppressClickAfterDrag) { suppressClickAfterDrag = false; return; }
       const row = Number(button.dataset.row), col = Number(button.dataset.col);
       if (selected) {
         const target = view.pieces.find((item) => item.position.row === row && item.position.col === col);
@@ -156,7 +199,8 @@ function render() {
         render();
         notice.textContent = "Choose an adjacent destination.";
       }
-    }));
+      });
+    });
     app.querySelector("#draw")?.addEventListener("click", () => { game.offer_draw(); flushOutgoing(); render(); });
     app.querySelector("#accept")?.addEventListener("click", () => { game.respond_draw(true); flushOutgoing(); render(); });
     app.querySelector("#decline")?.addEventListener("click", () => { game.respond_draw(false); flushOutgoing(); render(); });
