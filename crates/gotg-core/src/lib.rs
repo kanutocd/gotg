@@ -319,6 +319,7 @@ impl BoardState {
             .get_mut(&id)
             .ok_or(GameError::EmptySource)?
             .position = to;
+        let flag_reached_goal = moving.piece == Piece::Flag && to.row == player.goal();
         let mut result = None;
         if let Some(defender) = target {
             let outcome = resolve_challenge(moving.piece, defender.piece);
@@ -356,30 +357,24 @@ impl BoardState {
                 }
             }
         }
-        if moving.piece == Piece::Flag && to.row == player.goal() {
-            if result.is_some() && self.pieces.contains_key(&id) {
-                self.state = GameState::Finished(GameOverReason::FlagReachedEnd { winner: player });
-                return Ok(result);
-            }
+        let mut new_grace = grace;
+        if flag_reached_goal && self.pieces.contains_key(&id) {
             let adjacent_enemy = self.pieces.values().any(|p| {
                 p.owner == player.opponent()
                     && p.position.row.abs_diff(to.row) + p.position.col.abs_diff(to.col) == 1
             });
-            if !adjacent_enemy {
+            if result.is_some() || !adjacent_enemy {
                 self.state = GameState::Finished(GameOverReason::FlagReachedEnd { winner: player });
                 return Ok(result);
             }
+            new_grace = Some(player);
         }
         let next = player.opponent();
-        let mut new_grace = grace;
         if let Some(owner) = grace {
             if player == owner.opponent() {
                 self.state = GameState::Finished(GameOverReason::FlagReachedEnd { winner: owner });
                 return Ok(result);
             }
-        }
-        if moving.piece == Piece::Flag && to.row == player.goal() {
-            new_grace = Some(player)
         }
         self.state = GameState::InProgress {
             turn: next,
