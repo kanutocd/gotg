@@ -1,8 +1,9 @@
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
-use gotg_client::{place_deployment_piece, ClientSession, ClientStatus, DeploymentError};
+use gotg_client::{
+    place_deployment_piece, ClientSession, ClientStatus, DeploymentError, HotSeatSetup,
+};
 use gotg_protocol::{
-    ChallengeResult, ClientCommand, DeploymentPiece, MaskedPiece, Piece, Player, Position,
-    ViewGameState, ROSTER,
+    ChallengeResult, ClientCommand, MaskedPiece, Piece, Player, Position, ViewGameState, ROSTER,
 };
 use std::collections::BTreeMap;
 
@@ -17,8 +18,7 @@ enum Screen {
 
 struct GameApp {
     screen: Screen,
-    first_player: Player,
-    deployments: [Vec<DeploymentPiece>; 2],
+    setup: HotSeatSetup,
     session: Option<ClientSession>,
     selected: Option<Position>,
     notice: String,
@@ -45,8 +45,7 @@ impl GameApp {
         }
         Self {
             screen: Screen::FirstTurn,
-            first_player: Player::White,
-            deployments: [Vec::with_capacity(21), Vec::with_capacity(21)],
+            setup: HotSeatSetup::default(),
             session: None,
             selected: None,
             notice: "Choose who moves first, then deploy your army.".into(),
@@ -56,12 +55,14 @@ impl GameApp {
 
     fn start_game(&mut self) {
         let [white, black] = std::mem::replace(
-            &mut self.deployments,
+            &mut self.setup.deployments,
             [Vec::with_capacity(21), Vec::with_capacity(21)],
         );
-        match ClientSession::hot_seat(white, black, self.first_player) {
+        match ClientSession::hot_seat(white, black, self.setup.first_player) {
             Ok(session) => {
-                let player = session.displayed_player().unwrap_or(self.first_player);
+                let player = session
+                    .displayed_player()
+                    .unwrap_or(self.setup.first_player);
                 self.session = Some(session);
                 self.screen = Screen::Handoff(player, false);
                 self.notice = format!("Pass the device to {player:?} before revealing the board.");
@@ -204,15 +205,15 @@ impl eframe::App for GameApp {
                         ui.horizontal(|ui| {
                             ui.label("First move");
                             egui::ComboBox::from_id_salt("first-player")
-                                .selected_text(format!("{:?}", self.first_player))
+                                .selected_text(format!("{:?}", self.setup.first_player))
                                 .show_ui(ui, |ui| {
                                     ui.selectable_value(
-                                        &mut self.first_player,
+                                        &mut self.setup.first_player,
                                         Player::White,
                                         "White",
                                     );
                                     ui.selectable_value(
-                                        &mut self.first_player,
+                                        &mut self.setup.first_player,
                                         Player::Black,
                                         "Black",
                                     );
@@ -224,14 +225,15 @@ impl eframe::App for GameApp {
                     }
                     Screen::Deploy(player) => {
                         ui.horizontal_top(|ui| {
-                            let army = &self.deployments[usize::from(player == Player::Black)];
+                            let army =
+                                &self.setup.deployments[usize::from(player == Player::Black)];
                             let cells: Vec<_> = army
                                 .iter()
                                 .map(|item| (item.position, player, Some(item.piece)))
                                 .collect();
                             if let Some(position) = self.board(ui, &cells, None) {
                                 match place_deployment_piece(
-                                    &mut self.deployments,
+                                    &mut self.setup.deployments,
                                     player,
                                     position,
                                 ) {
@@ -246,7 +248,7 @@ impl eframe::App for GameApp {
                                     }
                                     Err(DeploymentError::Complete) => {}
                                     Ok(piece) => {
-                                        let placed = self.deployments
+                                        let placed = self.setup.deployments
                                             [usize::from(player == Player::Black)]
                                         .len();
                                         self.notice = format!("Placed {} of 21: {piece:?}", placed);
@@ -262,7 +264,8 @@ impl eframe::App for GameApp {
                                 ui.label("Your ranks remain hidden from the next player.");
                                 ui.separator();
                                 if let Some(piece) = ROSTER.get(
-                                    self.deployments[usize::from(player == Player::Black)].len(),
+                                    self.setup.deployments[usize::from(player == Player::Black)]
+                                        .len(),
                                 ) {
                                     ui.label("Next piece");
                                     if let Some(texture) = self.textures.get(&(player, *piece)) {
@@ -272,7 +275,8 @@ impl eframe::App for GameApp {
                                 }
                                 ui.label(format!(
                                     "Placed: {}/21",
-                                    self.deployments[usize::from(player == Player::Black)].len()
+                                    self.setup.deployments[usize::from(player == Player::Black)]
+                                        .len()
                                 ));
                                 ui.label(&self.notice);
                             });

@@ -3,7 +3,9 @@ use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
-use gotg_client::{place_deployment_piece, ClientSession, ClientStatus, DeploymentError};
+use gotg_client::{
+    place_deployment_piece, ClientSession, ClientStatus, DeploymentError, HotSeatSetup,
+};
 use gotg_core::ROSTER;
 use gotg_protocol::{
     ChallengeResult, ClientCommand, DeploymentPiece, MaskedPiece, Piece, Player, PlayerView,
@@ -28,8 +30,7 @@ enum Screen {
 
 struct App {
     screen: Screen,
-    first_player: Player,
-    deployments: [Vec<DeploymentPiece>; 2],
+    setup: HotSeatSetup,
     session: Option<ClientSession>,
     cursor: Position,
     selected: Option<Position>,
@@ -40,8 +41,7 @@ impl App {
     fn new() -> Self {
         Self {
             screen: Screen::FirstTurn,
-            first_player: Player::White,
-            deployments: [Vec::with_capacity(21), Vec::with_capacity(21)],
+            setup: HotSeatSetup::default(),
             session: None,
             cursor: Position { row: 1, col: 4 },
             selected: None,
@@ -56,7 +56,7 @@ impl App {
         match self.screen {
             Screen::FirstTurn => match key {
                 KeyCode::Left | KeyCode::Right => {
-                    self.first_player = self.first_player.opponent();
+                    self.setup.first_player = self.setup.first_player.opponent();
                 }
                 KeyCode::Enter => {
                     self.screen = Screen::Deploy(Player::White);
@@ -75,13 +75,14 @@ impl App {
                         self.notice = "Private deployment for Black. Press Enter to begin.".into();
                     } else if during_setup {
                         let [white, black] = std::mem::replace(
-                            &mut self.deployments,
+                            &mut self.setup.deployments,
                             [Vec::with_capacity(21), Vec::with_capacity(21)],
                         );
-                        match ClientSession::hot_seat(white, black, self.first_player) {
+                        match ClientSession::hot_seat(white, black, self.setup.first_player) {
                             Ok(session) => {
-                                let viewer =
-                                    session.displayed_player().unwrap_or(self.first_player);
+                                let viewer = session
+                                    .displayed_player()
+                                    .unwrap_or(self.setup.first_player);
                                 self.session = Some(session);
                                 self.screen = Screen::Handoff(viewer, false);
                                 self.notice = format!(
@@ -118,7 +119,7 @@ impl App {
                     .max(home_start(player).row)
             }
             KeyCode::Enter => {
-                match place_deployment_piece(&mut self.deployments, player, self.cursor) {
+                match place_deployment_piece(&mut self.setup.deployments, player, self.cursor) {
                     Err(DeploymentError::Occupied) => {
                         self.notice =
                             "That square is already occupied. Move the cursor to an empty square."
@@ -129,7 +130,7 @@ impl App {
                     }
                     Err(DeploymentError::Complete) => {}
                     Ok(piece) => {
-                        let placed = self.deployments[player_index(player)].len();
+                        let placed = self.setup.deployments[player_index(player)].len();
                         if placed == ROSTER.len() {
                             self.screen = Screen::Handoff(player.opponent(), true);
                             self.notice = format!(
@@ -281,7 +282,7 @@ fn draw(frame: &mut Frame<'_>, app: &App) {
 }
 
 fn draw_choice(frame: &mut Frame<'_>, app: &App, area: ratatui::layout::Rect) {
-    let text = format!("Choose first turn\n\n   ◀  {:?}  ▶\n\nThis is a private two-player hot-seat game. Each player deploys 21 pieces in their home rows.\n\nPress Enter to continue.", app.first_player);
+    let text = format!("Choose first turn\n\n   ◀  {:?}  ▶\n\nThis is a private two-player hot-seat game. Each player deploys 21 pieces in their home rows.\n\nPress Enter to continue.", app.setup.first_player);
     frame.render_widget(
         Paragraph::new(text)
             .block(Block::default().title("Setup").borders(Borders::ALL))
@@ -295,7 +296,7 @@ fn draw_deployment(frame: &mut Frame<'_>, app: &App, player: Player, area: ratat
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(72), Constraint::Percentage(28)])
         .split(area);
-    let army = &app.deployments[player_index(player)];
+    let army = &app.setup.deployments[player_index(player)];
     let board = board_lines(None, &app.cursor, None, army);
     frame.render_widget(
         Paragraph::new(board).block(
@@ -518,8 +519,8 @@ mod tests {
     fn deployment_places_twenty_one_unique_home_squares_before_handoff() {
         let mut app = App::new();
         app.handle(KeyCode::Enter);
-        while app.deployments[0].len() < ROSTER.len() {
-            if app.deployments[0]
+        while app.setup.deployments[0].len() < ROSTER.len() {
+            if app.setup.deployments[0]
                 .iter()
                 .any(|piece| piece.position == app.cursor)
             {
@@ -531,7 +532,7 @@ mod tests {
                 }
             } else {
                 app.handle(KeyCode::Enter);
-                if app.deployments[0].len() < ROSTER.len() {
+                if app.setup.deployments[0].len() < ROSTER.len() {
                     if app.cursor.col < 8 {
                         app.handle(KeyCode::Right);
                     } else {
@@ -542,7 +543,7 @@ mod tests {
             }
         }
         assert_eq!(app.screen, Screen::Handoff(Player::Black, true));
-        assert!(app.deployments[0]
+        assert!(app.setup.deployments[0]
             .iter()
             .all(|piece| (0..=2).contains(&piece.position.row)));
         app.handle(KeyCode::Enter);
@@ -552,7 +553,7 @@ mod tests {
     #[test]
     fn completed_deployments_start_a_private_first_turn_handoff() {
         let mut app = App::new();
-        app.deployments = [deployment(Player::White), deployment(Player::Black)];
+        app.setup.deployments = [deployment(Player::White), deployment(Player::Black)];
         app.screen = Screen::Handoff(Player::White, true);
         app.handle(KeyCode::Enter);
         assert!(app.session.is_some());

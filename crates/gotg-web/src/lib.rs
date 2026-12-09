@@ -1,7 +1,7 @@
-use gotg_client::{place_deployment_piece, ClientSession, ClientStatus, DeploymentError};
-use gotg_protocol::{
-    ChallengeResult, ClientCommand, DeploymentPiece, Player, Position, ViewGameState, ROSTER,
+use gotg_client::{
+    place_deployment_piece, ClientSession, ClientStatus, DeploymentError, HotSeatSetup,
 };
+use gotg_protocol::{ChallengeResult, ClientCommand, Player, Position, ViewGameState, ROSTER};
 use wasm_bindgen::prelude::*;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -16,8 +16,7 @@ enum Screen {
 #[wasm_bindgen]
 pub struct WebGame {
     screen: Screen,
-    first_player: Player,
-    deployments: [Vec<DeploymentPiece>; 2],
+    setup: HotSeatSetup,
     session: Option<ClientSession>,
     notice: String,
 }
@@ -28,15 +27,14 @@ impl WebGame {
     pub fn new() -> Self {
         Self {
             screen: Screen::Setup,
-            first_player: Player::White,
-            deployments: [Vec::with_capacity(21), Vec::with_capacity(21)],
+            setup: HotSeatSetup::default(),
             session: None,
             notice: "Choose a first player to begin.".into(),
         }
     }
 
     pub fn start(&mut self, first_player: &str) {
-        self.first_player = if first_player.eq_ignore_ascii_case("black") {
+        self.setup.first_player = if first_player.eq_ignore_ascii_case("black") {
             Player::Black
         } else {
             Player::White
@@ -54,7 +52,7 @@ impl WebGame {
             self.notice = "Choose a board square.".into();
             return;
         };
-        match place_deployment_piece(&mut self.deployments, player, position) {
+        match place_deployment_piece(&mut self.setup.deployments, player, position) {
             Err(DeploymentError::OutsideHome) => {
                 self.notice = format!("{player:?} can deploy only in their three home rows.")
             }
@@ -63,7 +61,7 @@ impl WebGame {
             }
             Err(DeploymentError::Complete) => {}
             Ok(piece) => {
-                let placed = self.deployments[player_index(player)].len();
+                let placed = self.setup.deployments[player_index(player)].len();
                 self.notice = format!("Placed {} of 21: {piece:?}.", placed);
                 if placed == ROSTER.len() {
                     self.screen = Screen::Handoff(player.opponent(), true);
@@ -118,18 +116,18 @@ impl WebGame {
             Screen::Finished => ("finished", "", false),
         };
         let placed = match self.screen {
-            Screen::Deploy(player) => self.deployments[player_index(player)].len(),
+            Screen::Deploy(player) => self.setup.deployments[player_index(player)].len(),
             _ => 0,
         };
         let next_piece = match self.screen {
             Screen::Deploy(player) => ROSTER
-                .get(self.deployments[player_index(player)].len())
+                .get(self.setup.deployments[player_index(player)].len())
                 .map(|piece| format!("{piece:?}")),
             _ => None,
         };
         let deployment = match self.screen {
             Screen::Deploy(player) => {
-                serde_json::to_string(&self.deployments[player_index(player)])
+                serde_json::to_string(&self.setup.deployments[player_index(player)])
                     .unwrap_or_else(|_| "[]".into())
             }
             _ => "[]".into(),
@@ -152,12 +150,14 @@ impl WebGame {
 impl WebGame {
     fn start_game(&mut self) {
         let [white, black] = std::mem::replace(
-            &mut self.deployments,
+            &mut self.setup.deployments,
             [Vec::with_capacity(21), Vec::with_capacity(21)],
         );
-        match ClientSession::hot_seat(white, black, self.first_player) {
+        match ClientSession::hot_seat(white, black, self.setup.first_player) {
             Ok(session) => {
-                let player = session.displayed_player().unwrap_or(self.first_player);
+                let player = session
+                    .displayed_player()
+                    .unwrap_or(self.setup.first_player);
                 self.session = Some(session);
                 self.screen = Screen::Handoff(player, false);
                 self.notice = format!("Pass the device to {player:?} before revealing the board.");

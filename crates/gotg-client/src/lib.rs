@@ -15,6 +15,24 @@ pub enum DeploymentError {
     Complete,
 }
 
+/// Shared hot-seat setup data used by the terminal, desktop, and browser frontends.
+pub struct HotSeatSetup {
+    pub first_player: Player,
+    pub deployments: [Vec<DeploymentPiece>; 2],
+}
+
+impl Default for HotSeatSetup {
+    fn default() -> Self {
+        Self {
+            first_player: Player::White,
+            deployments: [
+                Vec::with_capacity(ROSTER.len()),
+                Vec::with_capacity(ROSTER.len()),
+            ],
+        }
+    }
+}
+
 /// Adds the next roster piece to a player's deployment after checking the home zone and square.
 pub fn place_deployment_piece(
     deployments: &mut [Vec<DeploymentPiece>; 2],
