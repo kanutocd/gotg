@@ -225,12 +225,21 @@ pub enum ClientMode {
     Network,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ClientStartupMode {
+    #[default]
+    Interactive,
+    CreateRoom,
+    JoinRoom,
+}
+
 /// Common client startup settings; browsers apply URL query overrides in their JS shell.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ClientConfig {
     pub server_url: String,
     pub room_code: Option<String>,
     pub first_player: Player,
+    pub startup_mode: ClientStartupMode,
 }
 
 impl Default for ClientConfig {
@@ -239,6 +248,7 @@ impl Default for ClientConfig {
             server_url: "http://127.0.0.1:3000".into(),
             room_code: None,
             first_player: Player::White,
+            startup_mode: ClientStartupMode::Interactive,
         }
     }
 }
@@ -254,6 +264,7 @@ impl ClientConfig {
                 Ok("white") | Ok("White") | Err(_) => Player::White,
                 Ok(value) => return Err(format!("Invalid GOTG_FIRST_PLAYER: {value}")),
             },
+            startup_mode: parse_startup_mode(&std::env::var("GOTG_MODE").unwrap_or_default())?,
         };
         let mut args = std::env::args().skip(1);
         while let Some(arg) = args.next() {
@@ -269,6 +280,13 @@ impl ClientConfig {
                             .ok_or_else(|| format!("Missing value after {arg}"))?,
                     );
                 }
+                "--mode" => {
+                    config.startup_mode = parse_startup_mode(
+                        &args
+                            .next()
+                            .ok_or_else(|| format!("Missing value after {arg}"))?,
+                    )?;
+                }
                 "--first-player" => {
                     config.first_player = match args
                         .next()
@@ -282,11 +300,14 @@ impl ClientConfig {
                     };
                 }
                 "--help" | "-h" => {
-                    println!("gotg-cli [--server URL] [--room CODE] [--first-player white|black]\nEnvironment: GOTG_SERVER, GOTG_ROOM_CODE, GOTG_FIRST_PLAYER");
+                    println!("gotg-cli [--mode interactive|create|join] [--server URL] [--room CODE] [--first-player white|black]\nEnvironment: GOTG_MODE, GOTG_SERVER, GOTG_ROOM_CODE, GOTG_FIRST_PLAYER");
                     std::process::exit(0);
                 }
                 other => return Err(format!("Unknown argument: {other}")),
             }
+        }
+        if config.startup_mode == ClientStartupMode::JoinRoom && config.room_code.is_none() {
+            return Err("Join mode requires --room CODE or GOTG_ROOM_CODE".into());
         }
         Ok(config)
     }
@@ -304,7 +325,25 @@ impl ClientConfig {
                 "black" => Player::Black,
                 _ => Player::White,
             },
+            startup_mode: match std::env::var("GOTG_MODE")
+                .unwrap_or_default()
+                .to_lowercase()
+                .as_str()
+            {
+                "create" => ClientStartupMode::CreateRoom,
+                "join" => ClientStartupMode::JoinRoom,
+                _ => ClientStartupMode::Interactive,
+            },
         }
+    }
+}
+
+fn parse_startup_mode(value: &str) -> Result<ClientStartupMode, String> {
+    match value.to_lowercase().as_str() {
+        "" | "interactive" => Ok(ClientStartupMode::Interactive),
+        "create" => Ok(ClientStartupMode::CreateRoom),
+        "join" => Ok(ClientStartupMode::JoinRoom),
+        _ => Err(format!("Invalid GOTG_MODE/--mode value: {value}")),
     }
 }
 
@@ -563,6 +602,23 @@ fn local_actor(state: &GameState) -> Option<Player> {
 mod tests {
     use super::*;
     use gotg_core::{Position, ROSTER as ARMY};
+
+    #[test]
+    fn startup_modes_parse_and_reject_unknown_values() {
+        assert_eq!(
+            parse_startup_mode("interactive").expect("interactive mode"),
+            ClientStartupMode::Interactive
+        );
+        assert_eq!(
+            parse_startup_mode("create").expect("create mode"),
+            ClientStartupMode::CreateRoom
+        );
+        assert_eq!(
+            parse_startup_mode("join").expect("join mode"),
+            ClientStartupMode::JoinRoom
+        );
+        assert!(parse_startup_mode("invalid").is_err());
+    }
 
     #[test]
     fn random_deployment_completes_a_valid_army_and_preserves_existing_placements() {

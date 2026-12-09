@@ -4,8 +4,8 @@ use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
 use gotg_client::{
-    place_deployment_piece, randomize_deployment, ClientConfig, ClientSession, ClientStatus,
-    DeploymentError, HotSeatSetup,
+    place_deployment_piece, randomize_deployment, ClientConfig, ClientSession, ClientStartupMode,
+    ClientStatus, DeploymentError, HotSeatSetup,
 };
 use gotg_core::ROSTER;
 use gotg_protocol::{
@@ -341,6 +341,11 @@ fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>, config: ClientConfig) 
     let mut app = App::new();
     app.config = config.clone();
     app.setup.first_player = config.first_player;
+    match config.startup_mode {
+        ClientStartupMode::Interactive => {}
+        ClientStartupMode::CreateRoom => app.start_network(None),
+        ClientStartupMode::JoinRoom => app.start_network(config.room_code),
+    }
     loop {
         app.poll_network();
         terminal.draw(|frame| draw(frame, &app))?;
