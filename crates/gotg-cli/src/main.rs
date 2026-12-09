@@ -10,7 +10,7 @@ use gotg_client::{
 use gotg_core::ROSTER;
 use gotg_protocol::{
     ChallengeResult, ClientCommand, DeploymentPiece, MaskedPiece, Piece, Player, PlayerView,
-    Position, ViewGameState,
+    Position, ViewGameState, PROTOCOL_VERSION,
 };
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Constraint, Direction, Layout};
@@ -19,6 +19,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 use ratatui::{Frame, Terminal};
 use std::io::{self, Stdout};
+use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Screen {
@@ -27,6 +28,7 @@ enum Screen {
     Handoff(Player, bool),
     Playing,
     Finished,
+    Waiting,
 }
 
 struct App {
@@ -36,6 +38,9 @@ struct App {
     cursor: Position,
     selected: Option<Position>,
     notice: String,
+    network: Option<gotg_client::NetworkConnection>,
+    network_player: Option<Player>,
+    room_code: Option<String>,
 }
 
 impl App {
@@ -47,6 +52,9 @@ impl App {
             cursor: Position { row: 1, col: 4 },
             selected: None,
             notice: "Choose who moves first with ←/→, then press Enter.".into(),
+            network: None,
+            network_player: None,
+            room_code: None,
         }
     }
 
@@ -56,6 +64,15 @@ impl App {
         }
         match self.screen {
             Screen::FirstTurn => match key {
+                KeyCode::Char('n') => self.start_network(None),
+                KeyCode::Char('j') => {
+                    let room = std::env::var("GOTG_ROOM_CODE").unwrap_or_default();
+                    if room.is_empty() {
+                        self.notice = "Set GOTG_ROOM_CODE to the room code, then press j.".into();
+                    } else {
+                        self.start_network(Some(room));
+                    }
+                }
                 KeyCode::Left | KeyCode::Right => {
                     self.setup.first_player = self.setup.first_player.opponent();
                 }
@@ -69,6 +86,7 @@ impl App {
                 _ => {}
             },
             Screen::Deploy(player) => self.handle_deploy(player, key),
+            Screen::Waiting => {}
             Screen::Handoff(player, during_setup) => {
                 if key == KeyCode::Enter {
                     if during_setup && player == Player::Black {
@@ -112,9 +130,7 @@ impl App {
         match key {
             KeyCode::Char('r') => {
                 randomize_deployment(&mut self.setup.deployments, player);
-                self.screen = Screen::Handoff(player.opponent(), true);
-                self.notice =
-                    format!("Random deployment complete for {player:?}. Pass the device.");
+                self.deployment_completed(player);
             }
             KeyCode::Left => self.cursor.col = self.cursor.col.saturating_sub(1),
             KeyCode::Right => self.cursor.col = (self.cursor.col + 1).min(8),
@@ -140,11 +156,7 @@ impl App {
                     Ok(piece) => {
                         let placed = self.setup.deployments[player_index(player)].len();
                         if placed == ROSTER.len() {
-                            self.screen = Screen::Handoff(player.opponent(), true);
-                            self.notice = format!(
-                                "{player:?} deployment is hidden. Pass the device to {:?}.",
-                                player.opponent()
-                            );
+                            self.deployment_completed(player);
                         } else {
                             self.notice = format!("Placed {} of 21: {piece:?}", placed);
                         }
@@ -152,6 +164,78 @@ impl App {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn deployment_completed(&mut self, player: Player) {
+        if let Some(network) = &self.network {
+            let pieces = self.setup.deployments[player_index(player)].clone();
+            let message = gotg_protocol::ClientMessage {
+                version: PROTOCOL_VERSION,
+                command: ClientCommand::Deploy { pieces },
+            };
+            match network.commands.send(message) {
+                Ok(()) => {
+                    self.screen = Screen::Waiting;
+                    self.notice = format!("Deployment sent. Waiting for {:?}.", player.opponent());
+                }
+                Err(error) => self.notice = format!("Could not send deployment: {error}"),
+            }
+        } else {
+            self.screen = Screen::Handoff(player.opponent(), true);
+            self.notice = format!("{player:?} deployment is hidden. Pass the device.");
+        }
+    }
+
+    fn start_network(&mut self, room: Option<String>) {
+        let base = std::env::var("GOTG_SERVER").unwrap_or_else(|_| "http://127.0.0.1:3000".into());
+        match gotg_client::NetworkConnection::open(&base, room.as_deref(), self.setup.first_player)
+        {
+            Ok(network) => {
+                self.network_player = Some(network.credentials.player);
+                self.room_code = Some(network.credentials.room_code.clone());
+                let player = network.credentials.player;
+                self.session = Some(ClientSession::network(player));
+                self.setup.deployments = [Vec::with_capacity(21), Vec::with_capacity(21)];
+                self.screen = Screen::Deploy(player);
+                self.cursor = home_start(player);
+                self.notice = format!(
+                    "Room {} as {:?}. Deploy privately.",
+                    network.credentials.room_code, player
+                );
+                self.network = Some(network);
+            }
+            Err(error) => self.notice = error,
+        }
+    }
+
+    fn poll_network(&mut self) {
+        let messages: Vec<_> = self
+            .network
+            .as_ref()
+            .map(|network| network.events.try_iter().collect())
+            .unwrap_or_default();
+        for message in messages {
+            if let Some(session) = &mut self.session {
+                if let Err(error) = session.receive(message) {
+                    self.notice = error.to_string();
+                    continue;
+                }
+                match session.status() {
+                    ClientStatus::InProgress => self.screen = Screen::Playing,
+                    ClientStatus::WaitingForOpponent | ClientStatus::SetupAccepted => {
+                        self.screen = Screen::Waiting
+                    }
+                    ClientStatus::Finished => self.screen = Screen::Finished,
+                    ClientStatus::Failed => {
+                        self.notice = session.last_error().unwrap_or("Network error").to_owned()
+                    }
+                    _ => {}
+                }
+                if let Some((result, _)) = session.last_challenge() {
+                    self.notice = format!("Challenge: {result:?}");
+                }
+            }
         }
     }
 
@@ -202,6 +286,16 @@ impl App {
         };
         match session.dispatch(command) {
             Ok(outcome) => {
+                if let Some(message) = outcome.outgoing {
+                    if let Some(network) = &self.network {
+                        if network.commands.send(message).is_err() {
+                            self.notice = "Network connection closed.".into();
+                        } else {
+                            self.notice = "Command sent; awaiting server.".into();
+                        }
+                    }
+                    return;
+                }
                 if let Some(result) = outcome.challenge {
                     self.notice = match result {
                         ChallengeResult::AttackerWins => "Challenge: attacker wins.".into(),
@@ -241,10 +335,13 @@ fn main() -> io::Result<()> {
 fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> io::Result<()> {
     let mut app = App::new();
     loop {
+        app.poll_network();
         terminal.draw(|frame| draw(frame, &app))?;
-        if let Event::Key(key) = event::read()? {
-            if key.kind == KeyEventKind::Press && !app.handle(key.code) {
-                return Ok(());
+        if event::poll(Duration::from_millis(50))? {
+            if let Event::Key(key) = event::read()? {
+                if key.kind == KeyEventKind::Press && !app.handle(key.code) {
+                    return Ok(());
+                }
             }
         }
     }
@@ -276,6 +373,20 @@ fn draw(frame: &mut Frame<'_>, app: &App) {
         Screen::FirstTurn => draw_choice(frame, app, areas[1]),
         Screen::Deploy(player) => draw_deployment(frame, app, player, areas[1]),
         Screen::Handoff(player, _) => draw_handoff(frame, player, &app.notice, areas[1]),
+        Screen::Waiting => frame.render_widget(
+            Paragraph::new(format!(
+                "{}\n\nRoom: {}\nWaiting for the other player and server.",
+                app.notice,
+                app.room_code.as_deref().unwrap_or("unknown")
+            ))
+            .block(
+                Block::default()
+                    .title("Network match")
+                    .borders(Borders::ALL),
+            )
+            .wrap(Wrap { trim: true }),
+            areas[1],
+        ),
         Screen::Playing | Screen::Finished => draw_game(frame, app, areas[1]),
     }
     frame.render_widget(
@@ -290,7 +401,7 @@ fn draw(frame: &mut Frame<'_>, app: &App) {
 }
 
 fn draw_choice(frame: &mut Frame<'_>, app: &App, area: ratatui::layout::Rect) {
-    let text = format!("Choose first turn\n\n   ◀  {:?}  ▶\n\nThis is a private two-player hot-seat game. Each player deploys 21 pieces in their home rows.\n\nPress Enter to continue.", app.setup.first_player);
+    let text = format!("Choose first turn\n\n   ◀  {:?}  ▶\n\nHot-seat: Enter\nCreate network room: n\nJoin room: set GOTG_ROOM_CODE, then j\nServer URL: GOTG_SERVER (default http://127.0.0.1:3000)\n\n{}", app.setup.first_player, app.notice);
     frame.render_widget(
         Paragraph::new(text)
             .block(Block::default().title("Setup").borders(Borders::ALL))
@@ -318,7 +429,12 @@ fn draw_deployment(frame: &mut Frame<'_>, app: &App, player: Player, area: ratat
         .get(army.len())
         .map(|piece| format!("Next piece\n\n{piece:?}"))
         .unwrap_or_else(|| "Deployment complete".into());
-    let info = format!("{next}\n\nPlaced: {}/21\n\nEmpty squares: {}\n\nUse arrows to choose a home square. Enter places the next piece.", army.len(), 21usize.saturating_sub(army.len()));
+    let room = app
+        .room_code
+        .as_deref()
+        .map(|code| format!("\n\nRoom code: {code}"))
+        .unwrap_or_default();
+    let info = format!("{next}\n\nPlaced: {}/21\n\nEmpty squares: {}{room}\n\nUse arrows to choose a home square. Enter places the next piece.", army.len(), 21usize.saturating_sub(army.len()));
     frame.render_widget(
         Paragraph::new(info)
             .block(Block::default().title("Deployment").borders(Borders::ALL))

@@ -10,6 +10,8 @@ cargo run -p gotg-cli
 
 The Ratatui hot-seat interface asks who moves first, then gives each player a private 21-piece deployment screen. During play, use the arrow keys to move the cursor, `Enter` to select a piece and destination, and `d` to offer a draw (`y`/`n` to respond). A private handoff screen appears between turns; press `Enter` when the next player is ready. Press `q` or `Esc` to leave.
 
+The CLI can also play through `gotg-server`. Start the server, then run `cargo run -p gotg-cli`. Press `n` to create a room or set `GOTG_ROOM_CODE` to an existing room and press `j` to join it. Set `GOTG_SERVER` to change the default `http://127.0.0.1:3000` address. The CLI displays the room code for the other player; deployments and moves are sent through the server's versioned WebSocket protocol.
+
 ## Native desktop and browser clients
 
 Run the native egui client with:

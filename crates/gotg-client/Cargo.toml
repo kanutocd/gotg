@@ -9,3 +9,9 @@ gotg-protocol = { path = "../gotg-protocol" }
 thiserror.workspace = true
 rand = "0.8"
 getrandom = { version = "0.2", features = ["js"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio = { version = "1", features = ["rt", "time", "net", "macros"] }
+tokio-tungstenite = "0.24"
+futures-util = "0.3"
+serde_json.workspace = true

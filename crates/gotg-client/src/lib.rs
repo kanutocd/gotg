@@ -8,6 +8,14 @@ use gotg_protocol::{
 use rand::seq::SliceRandom;
 use rand::thread_rng;
 use std::collections::BTreeSet;
+#[cfg(not(target_arch = "wasm32"))]
+use std::io::{Read, Write};
+#[cfg(not(target_arch = "wasm32"))]
+use std::net::TcpStream;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::mpsc::{self, Receiver, Sender};
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Duration;
 use thiserror::Error;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -86,6 +94,129 @@ pub fn randomize_deployment(deployments: &mut [Vec<DeploymentPiece>; 2], player:
             .zip(open_squares)
             .map(|(piece, position)| DeploymentPiece { piece, position }),
     );
+}
+
+/// Native REST and WebSocket connection to a gotg-server room.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct NetworkConnection {
+    pub credentials: gotg_protocol::RoomCredentials,
+    pub commands: Sender<ClientMessage>,
+    pub events: Receiver<ServerMessage>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl NetworkConnection {
+    /// Creates a room when `room_code` is absent, otherwise joins the named room.
+    /// Native clients share this transport; browser clients use browser WebSocket/fetch APIs.
+    pub fn open(
+        server: &str,
+        room_code: Option<&str>,
+        first_player: Player,
+    ) -> Result<Self, String> {
+        let (path, body) = if let Some(code) = room_code {
+            (format!("/rooms/{code}/join"), None)
+        } else {
+            let request = gotg_protocol::CreateRoomRequest {
+                version: PROTOCOL_VERSION,
+                first_player,
+            };
+            (
+                "/rooms".to_owned(),
+                Some(serde_json::to_string(&request).map_err(|error| error.to_string())?),
+            )
+        };
+        let response = http_request(server, &path, body.as_deref())?;
+        let credentials: gotg_protocol::RoomCredentials = serde_json::from_str(&response)
+            .map_err(|error| format!("Invalid room response: {error}"))?;
+        let ws_url = format!(
+            "{}/rooms/{}/ws?token={}",
+            server.trim_end_matches('/').replacen("http://", "ws://", 1),
+            credentials.room_code,
+            credentials.reconnect_token
+        );
+        let (command_tx, command_rx) = mpsc::channel();
+        let (event_tx, event_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let runtime = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime,
+                Err(error) => {
+                    let _ = event_tx.send(ServerMessage::new(ServerEvent::Error {
+                        message: error.to_string(),
+                    }));
+                    return;
+                }
+            };
+            runtime.block_on(async move {
+                use futures_util::{SinkExt, StreamExt};
+                use tokio_tungstenite::tungstenite::Message;
+                let Ok((mut socket, _)) = tokio_tungstenite::connect_async(&ws_url).await else {
+                    let _ = event_tx.send(ServerMessage::new(ServerEvent::Error {
+                        message: "WebSocket connection failed".into(),
+                    }));
+                    return;
+                };
+                let mut ticker = tokio::time::interval(Duration::from_millis(50));
+                loop {
+                    tokio::select! {
+                        incoming = socket.next() => match incoming {
+                            Some(Ok(Message::Text(text))) => if let Ok(message) = serde_json::from_str::<ServerMessage>(&text) { if event_tx.send(message).is_err() { break; } },
+                            Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                            Some(Ok(Message::Ping(bytes))) => if socket.send(Message::Pong(bytes)).await.is_err() { break; },
+                            _ => {}
+                        },
+                        _ = ticker.tick() => {
+                            for command in command_rx.try_iter() {
+                                let Ok(text) = serde_json::to_string(&command) else { return };
+                                if socket.send(Message::Text(text)).await.is_err() { return; }
+                            }
+                        }
+                    }
+                }
+            });
+        });
+        Ok(Self {
+            credentials,
+            commands: command_tx,
+            events: event_rx,
+        })
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn http_request(server: &str, path: &str, body: Option<&str>) -> Result<String, String> {
+    let authority = server
+        .strip_prefix("http://")
+        .ok_or_else(|| "Use an http:// server URL".to_owned())?;
+    let mut stream =
+        TcpStream::connect(authority).map_err(|error| format!("Cannot reach server: {error}"))?;
+    let body = body.unwrap_or("");
+    let method = if path.ends_with("/join") || !body.is_empty() {
+        "POST"
+    } else {
+        "GET"
+    };
+    write!(stream, "{method} {path} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).map_err(|error| error.to_string())?;
+    let mut response = String::new();
+    stream
+        .read_to_string(&mut response)
+        .map_err(|error| error.to_string())?;
+    let (headers, payload) = response
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| "Malformed server response".to_owned())?;
+    if !headers
+        .lines()
+        .next()
+        .is_some_and(|line| line.contains(" 2"))
+    {
+        return Err(format!(
+            "Server request failed: {}",
+            headers.lines().next().unwrap_or("unknown status")
+        ));
+    }
+    Ok(payload.to_owned())
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
