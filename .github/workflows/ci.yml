@@ -45,6 +45,9 @@ jobs:
       - name: Check browser JavaScript syntax
         run: node --check crates/gotg-web/web/ui.js
 
+      - name: Install wasm-bindgen CLI
+        run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
+
       - name: Build gotg-web/web demo
         run: ./crates/gotg-web/build.sh
 
