@@ -82,7 +82,7 @@ function fileFor(piece, owner) {
 }
 function icon(piece, owner) {
   const file = fileFor(piece, owner);
-  return file ? `<img src="${assets}${file}" alt="${owner} ${shortNames[piece] ?? "piece"}" />` : `<span class="piece-label">${shortNames[piece] ?? "piece"}</span>`;
+  return file ? `<img src="${assets}${file}" alt="${owner} ${shortNames[piece] ?? "piece"}" draggable="false" />` : `<span class="piece-label">${shortNames[piece] ?? "piece"}</span>`;
 }
 function boardMarkup(view, deployment, cursor = null) {
   const pieces = view ? view.pieces.map((item) => ({ ...item, visible: item.piece.visibility === "visible" ? item.piece.piece : null })) : deployment.map((item) => ({ ...item, owner: "self", visible: item.piece }));

@@ -232,6 +232,8 @@ button:disabled {
   width: 100%;
   height: 100%;
   object-fit: contain;
+  pointer-events: none;
+  -webkit-user-drag: none;
 }
 
 .piece-label {
