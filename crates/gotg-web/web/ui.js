@@ -78,9 +78,7 @@ function fileFor(piece, owner) {
   const code = pieceFiles[piece];
   if (!code) return null;
   const suffix = owner === "White" ? "W" : "B";
-  const known = new Set(["001W", "001B", "002W", "002B", "003W", "003B", "004W", "004B", "005W", "005B", "006B"]);
-  const name = `GotG-${code}${suffix}.svg`;
-  return known.has(`${code}${suffix}`) ? name : null;
+  return `GotG-${code}${suffix}.svg`;
 }
 function icon(piece, owner) {
   const file = fileFor(piece, owner);
