@@ -173,37 +173,13 @@ fn app(state: AppState) -> Router {
 mod tests {
     use super::*;
     use futures_util::SinkExt;
-    use gotg_core::{Piece, Player, Position};
+    use gotg_core::{Player, Position, ROSTER as ARMY};
     use gotg_protocol::{ClientCommand, DeploymentPiece, ViewGameState, PROTOCOL_VERSION};
     use tokio::{
         net::TcpListener,
         time::{timeout, Duration},
     };
     use tokio_tungstenite::{connect_async, tungstenite::Message as ClientWsMessage};
-
-    const ARMY: [Piece; 21] = [
-        Piece::General5Star,
-        Piece::General4Star,
-        Piece::General3Star,
-        Piece::General2Star,
-        Piece::General1Star,
-        Piece::Colonel,
-        Piece::LtColonel,
-        Piece::Major,
-        Piece::Captain,
-        Piece::FirstLieutenant,
-        Piece::SecondLieutenant,
-        Piece::Sergeant,
-        Piece::Private,
-        Piece::Private,
-        Piece::Private,
-        Piece::Private,
-        Piece::Private,
-        Piece::Private,
-        Piece::Spy,
-        Piece::Spy,
-        Piece::Flag,
-    ];
 
     fn deployment(player: Player) -> Vec<DeploymentPiece> {
         ARMY.iter()

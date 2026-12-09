@@ -2,33 +2,9 @@ use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2
 use gotg_client::{ClientSession, ClientStatus};
 use gotg_protocol::{
     ChallengeResult, ClientCommand, DeploymentPiece, MaskedPiece, Piece, Player, Position,
-    ViewGameState,
+    ViewGameState, ROSTER,
 };
 use std::collections::BTreeMap;
-
-const ROSTER: [Piece; 21] = [
-    Piece::General5Star,
-    Piece::General4Star,
-    Piece::General3Star,
-    Piece::General2Star,
-    Piece::General1Star,
-    Piece::Colonel,
-    Piece::LtColonel,
-    Piece::Major,
-    Piece::Captain,
-    Piece::FirstLieutenant,
-    Piece::SecondLieutenant,
-    Piece::Sergeant,
-    Piece::Private,
-    Piece::Private,
-    Piece::Private,
-    Piece::Private,
-    Piece::Private,
-    Piece::Private,
-    Piece::Spy,
-    Piece::Spy,
-    Piece::Flag,
-];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Screen {

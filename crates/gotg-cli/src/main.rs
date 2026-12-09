@@ -4,6 +4,7 @@ use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
 use gotg_client::{ClientSession, ClientStatus};
+use gotg_core::ROSTER;
 use gotg_protocol::{
     ChallengeResult, ClientCommand, DeploymentPiece, MaskedPiece, Piece, Player, PlayerView,
     Position, ViewGameState,
@@ -15,30 +16,6 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 use ratatui::{Frame, Terminal};
 use std::io::{self, Stdout};
-
-const ROSTER: [Piece; 21] = [
-    Piece::General5Star,
-    Piece::General4Star,
-    Piece::General3Star,
-    Piece::General2Star,
-    Piece::General1Star,
-    Piece::Colonel,
-    Piece::LtColonel,
-    Piece::Major,
-    Piece::Captain,
-    Piece::FirstLieutenant,
-    Piece::SecondLieutenant,
-    Piece::Sergeant,
-    Piece::Private,
-    Piece::Private,
-    Piece::Private,
-    Piece::Private,
-    Piece::Private,
-    Piece::Private,
-    Piece::Spy,
-    Piece::Spy,
-    Piece::Flag,
-];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Screen {

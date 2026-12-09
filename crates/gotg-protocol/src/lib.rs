@@ -1,6 +1,6 @@
 pub use gotg_core::{
     ChallengeResult, MaskedPiece, Piece, PieceId, Player, PlayerView, Position, ViewGameState,
-    ViewPiece,
+    ViewPiece, ROSTER,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -90,31 +90,7 @@ impl ClientMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gotg_core::{BoardState, Piece, PieceId, PlacedPiece, Player};
-
-    const ROSTER: [Piece; 21] = [
-        Piece::General5Star,
-        Piece::General4Star,
-        Piece::General3Star,
-        Piece::General2Star,
-        Piece::General1Star,
-        Piece::Colonel,
-        Piece::LtColonel,
-        Piece::Major,
-        Piece::Captain,
-        Piece::FirstLieutenant,
-        Piece::SecondLieutenant,
-        Piece::Sergeant,
-        Piece::Private,
-        Piece::Private,
-        Piece::Private,
-        Piece::Private,
-        Piece::Private,
-        Piece::Private,
-        Piece::Spy,
-        Piece::Spy,
-        Piece::Flag,
-    ];
+    use gotg_core::{BoardState, Piece, PieceId, PlacedPiece, Player, ROSTER};
 
     fn board(black_roster: [Piece; 21]) -> BoardState {
         let mut pieces = Vec::new();

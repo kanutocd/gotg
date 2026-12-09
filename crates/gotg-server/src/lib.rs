@@ -330,33 +330,9 @@ fn error_for(player: Player, message: String) -> [Option<Vec<ServerEvent>>; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gotg_core::{Piece, Position};
+    use gotg_core::{Position, ROSTER as ARMY};
     use gotg_protocol::{CreateRoomRequest, DeploymentPiece, PROTOCOL_VERSION};
     use tokio::sync::mpsc::channel;
-
-    const ARMY: [Piece; 21] = [
-        Piece::General5Star,
-        Piece::General4Star,
-        Piece::General3Star,
-        Piece::General2Star,
-        Piece::General1Star,
-        Piece::Colonel,
-        Piece::LtColonel,
-        Piece::Major,
-        Piece::Captain,
-        Piece::FirstLieutenant,
-        Piece::SecondLieutenant,
-        Piece::Sergeant,
-        Piece::Private,
-        Piece::Private,
-        Piece::Private,
-        Piece::Private,
-        Piece::Private,
-        Piece::Private,
-        Piece::Spy,
-        Piece::Spy,
-        Piece::Flag,
-    ];
 
     fn deployment(player: Player) -> Vec<DeploymentPiece> {
         ARMY.iter()

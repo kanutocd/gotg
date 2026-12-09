@@ -60,6 +60,31 @@ pub enum Piece {
     Spy,
     Flag,
 }
+
+/// The exact piece multiset each player deploys, in the order used by setup UIs.
+pub const ROSTER: [Piece; 21] = [
+    Piece::General5Star,
+    Piece::General4Star,
+    Piece::General3Star,
+    Piece::General2Star,
+    Piece::General1Star,
+    Piece::Colonel,
+    Piece::LtColonel,
+    Piece::Major,
+    Piece::Captain,
+    Piece::FirstLieutenant,
+    Piece::SecondLieutenant,
+    Piece::Sergeant,
+    Piece::Private,
+    Piece::Private,
+    Piece::Private,
+    Piece::Private,
+    Piece::Private,
+    Piece::Private,
+    Piece::Spy,
+    Piece::Spy,
+    Piece::Flag,
+];
 impl Piece {
     fn order(self) -> Option<u8> {
         match self {
@@ -446,30 +471,6 @@ fn roster() -> [(Piece, usize); 15] {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const ROSTER: [Piece; 21] = [
-        Piece::General5Star,
-        Piece::General4Star,
-        Piece::General3Star,
-        Piece::General2Star,
-        Piece::General1Star,
-        Piece::Colonel,
-        Piece::LtColonel,
-        Piece::Major,
-        Piece::Captain,
-        Piece::FirstLieutenant,
-        Piece::SecondLieutenant,
-        Piece::Sergeant,
-        Piece::Private,
-        Piece::Private,
-        Piece::Private,
-        Piece::Private,
-        Piece::Private,
-        Piece::Private,
-        Piece::Spy,
-        Piece::Spy,
-        Piece::Flag,
-    ];
 
     fn full_setup() -> Vec<PlacedPiece> {
         let mut pieces = Vec::new();

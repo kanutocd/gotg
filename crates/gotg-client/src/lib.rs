@@ -268,31 +268,7 @@ fn local_actor(state: &GameState) -> Option<Player> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gotg_core::{Piece, Position};
-
-    const ARMY: [Piece; 21] = [
-        Piece::General5Star,
-        Piece::General4Star,
-        Piece::General3Star,
-        Piece::General2Star,
-        Piece::General1Star,
-        Piece::Colonel,
-        Piece::LtColonel,
-        Piece::Major,
-        Piece::Captain,
-        Piece::FirstLieutenant,
-        Piece::SecondLieutenant,
-        Piece::Sergeant,
-        Piece::Private,
-        Piece::Private,
-        Piece::Private,
-        Piece::Private,
-        Piece::Private,
-        Piece::Private,
-        Piece::Spy,
-        Piece::Spy,
-        Piece::Flag,
-    ];
+    use gotg_core::{Position, ROSTER as ARMY};
 
     fn deployment(owner: Player) -> Vec<DeploymentPiece> {
         ARMY.iter()
