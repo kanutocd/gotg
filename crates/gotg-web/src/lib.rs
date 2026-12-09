@@ -12,6 +12,7 @@ enum Screen {
     Handoff(Player, bool),
     Playing,
     Finished,
+    Waiting,
 }
 
 #[wasm_bindgen]
@@ -20,6 +21,8 @@ pub struct WebGame {
     setup: HotSeatSetup,
     session: Option<ClientSession>,
     notice: String,
+    network_mode: bool,
+    outgoing: Option<String>,
 }
 
 #[wasm_bindgen]
@@ -31,6 +34,8 @@ impl WebGame {
             setup: HotSeatSetup::default(),
             session: None,
             notice: "Choose a first player to begin.".into(),
+            network_mode: false,
+            outgoing: None,
         }
     }
 
@@ -42,6 +47,59 @@ impl WebGame {
         };
         self.screen = Screen::Deploy(Player::White);
         self.notice = "Deploy White's army in rows 0–2.".into();
+    }
+
+    pub fn start_network(&mut self, player: &str) {
+        let player = if player.eq_ignore_ascii_case("black") {
+            Player::Black
+        } else {
+            Player::White
+        };
+        self.network_mode = true;
+        self.setup.deployments = [Vec::with_capacity(21), Vec::with_capacity(21)];
+        self.session = Some(ClientSession::network(player));
+        self.screen = Screen::Deploy(player);
+        self.notice = format!("Connected as {player:?}. Deploy privately.");
+    }
+
+    pub fn receive_server(&mut self, message_json: &str) {
+        let message = match serde_json::from_str(message_json) {
+            Ok(message) => message,
+            Err(error) => {
+                self.notice = format!("Invalid server event: {error}");
+                return;
+            }
+        };
+        let Some(session) = self.session.as_mut() else {
+            self.notice = "No network session is active.".into();
+            return;
+        };
+        if let Err(error) = session.receive(message) {
+            self.notice = error.to_string();
+            return;
+        }
+        match session.status() {
+            ClientStatus::InProgress => self.screen = Screen::Playing,
+            ClientStatus::Finished => self.screen = Screen::Finished,
+            ClientStatus::SetupAccepted | ClientStatus::WaitingForOpponent => {
+                self.screen = Screen::Waiting
+            }
+            ClientStatus::Failed => {
+                self.notice = session.last_error().unwrap_or("Network error").to_owned()
+            }
+            _ => {}
+        }
+        if let Some((result, _)) = session.last_challenge() {
+            self.notice = format!("Challenge: {result:?}");
+        }
+    }
+
+    pub fn take_outgoing(&mut self) -> String {
+        self.outgoing.take().unwrap_or_default()
+    }
+
+    pub fn set_notice(&mut self, notice: &str) {
+        self.notice = notice.to_owned();
     }
 
     pub fn deploy(&mut self, row: u8, col: u8) {
@@ -65,11 +123,7 @@ impl WebGame {
                 let placed = self.setup.deployments[player_index(player)].len();
                 self.notice = format!("Placed {} of 21: {piece:?}.", placed);
                 if placed == ROSTER.len() {
-                    self.screen = Screen::Handoff(player.opponent(), true);
-                    self.notice = format!(
-                        "{player:?} deployment is hidden. Pass the device to {:?}.",
-                        player.opponent()
-                    );
+                    self.finish_deployment(player);
                 }
             }
         }
@@ -81,8 +135,7 @@ impl WebGame {
             return;
         };
         randomize_deployment(&mut self.setup.deployments, player);
-        self.screen = Screen::Handoff(player.opponent(), true);
-        self.notice = format!("Random deployment complete for {player:?}.");
+        self.finish_deployment(player);
     }
 
     pub fn ready(&mut self) {
@@ -125,6 +178,7 @@ impl WebGame {
             Screen::Handoff(player, setup) => ("handoff", player_name(player), setup),
             Screen::Playing => ("playing", "", false),
             Screen::Finished => ("finished", "", false),
+            Screen::Waiting => ("waiting", "", false),
         };
         let placed = match self.screen {
             Screen::Deploy(player) => self.setup.deployments[player_index(player)].len(),
@@ -150,15 +204,41 @@ impl WebGame {
             .and_then(|view| serde_json::to_string(view).ok())
             .unwrap_or_else(|| "null".into());
         format!(
-            "{{\"phase\":{},\"player\":{},\"setup_handoff\":{},\"placed\":{},\"next_piece\":{},\"deployment\":{},\"notice\":{},\"view\":{}}}",
+            "{{\"phase\":{},\"player\":{},\"setup_handoff\":{},\"placed\":{},\"next_piece\":{},\"deployment\":{},\"notice\":{},\"view\":{},\"network\":{}}}",
             json_string(phase), json_string(player), setup_handoff, placed,
             next_piece.map(|piece| json_string(&piece)).unwrap_or_else(|| "null".into()),
-            deployment, json_string(&self.notice), view
+            deployment, json_string(&self.notice), view, self.network_mode
         )
     }
 }
 
 impl WebGame {
+    fn finish_deployment(&mut self, player: Player) {
+        if self.network_mode {
+            let message = gotg_protocol::ClientMessage {
+                version: gotg_protocol::PROTOCOL_VERSION,
+                command: ClientCommand::Deploy {
+                    pieces: self.setup.deployments[player_index(player)].clone(),
+                },
+            };
+            match serde_json::to_string(&message) {
+                Ok(text) => {
+                    self.outgoing = Some(text);
+                    self.screen = Screen::Waiting;
+                    self.notice =
+                        format!("Deployment sent for {player:?}; waiting for the other player.");
+                }
+                Err(error) => self.notice = format!("Could not encode deployment: {error}"),
+            }
+        } else {
+            self.screen = Screen::Handoff(player.opponent(), true);
+            self.notice = format!(
+                "{player:?} deployment is hidden. Pass the device to {:?}.",
+                player.opponent()
+            );
+        }
+    }
+
     fn start_game(&mut self) {
         let [white, black] = std::mem::replace(
             &mut self.setup.deployments,
@@ -187,6 +267,16 @@ impl WebGame {
         };
         match session.dispatch(command) {
             Ok(outcome) => {
+                if let Some(message) = outcome.outgoing {
+                    match serde_json::to_string(&message) {
+                        Ok(text) => {
+                            self.outgoing = Some(text);
+                            self.notice = "Command sent; awaiting server.".into();
+                        }
+                        Err(error) => self.notice = format!("Could not encode command: {error}"),
+                    }
+                    return;
+                }
                 self.notice = match outcome.challenge {
                     Some(ChallengeResult::AttackerWins) => "Challenge: attacker wins.".into(),
                     Some(ChallengeResult::DefenderWins) => "Challenge: defender wins.".into(),
@@ -280,5 +370,19 @@ mod tests {
             .iter()
             .filter(|piece| piece.owner == Player::Black)
             .all(|piece| matches!(piece.piece, MaskedPiece::Hidden { .. })));
+    }
+
+    #[test]
+    fn network_random_deployment_emits_versioned_private_deployment_command() {
+        let mut game = WebGame::new();
+        game.start_network("White");
+        game.random_deploy();
+        assert_eq!(game.screen, Screen::Waiting);
+        let message: gotg_protocol::ClientMessage =
+            serde_json::from_str(&game.take_outgoing()).expect("versioned deployment command");
+        match message.command {
+            ClientCommand::Deploy { pieces } => assert_eq!(pieces.len(), 21),
+            _ => panic!("random deployment must emit a deploy command"),
+        }
     }
 }

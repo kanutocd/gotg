@@ -14,12 +14,64 @@ const shortNames = {
 const app = document.querySelector("#app");
 const notice = document.querySelector("#notice");
 let selected = null;
+let socket = null;
+let pendingPayload = null;
+let roomCode = new URLSearchParams(window.location.search).get("room") ?? "";
 
 await init();
 const game = new WebGame();
 render();
 
 function state() { return JSON.parse(game.state_json()); }
+async function connectNetwork(server, firstPlayer, room) {
+  try {
+    notice.textContent = "Connecting to server…";
+    const base = new URL(server);
+    const joining = Boolean(room.trim());
+    const endpoint = joining ? `/rooms/${encodeURIComponent(room.trim())}/join` : "/rooms";
+    const response = await fetch(new URL(endpoint, base), {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      ...(joining ? {} : { body: JSON.stringify({ version: 1, first_player: firstPlayer }) }),
+    });
+    if (!response.ok) throw new Error(`Room request failed (${response.status})`);
+    const credentials = await response.json();
+    roomCode = credentials.room_code;
+    game.start_network(credentials.player);
+    socket = new WebSocket(`${base.protocol === "https:" ? "wss:" : "ws:"}//${base.host}/rooms/${encodeURIComponent(roomCode)}/ws?token=${encodeURIComponent(credentials.reconnect_token)}`);
+    socket.onopen = () => {
+      if (pendingPayload) {
+        socket.send(pendingPayload);
+        pendingPayload = null;
+      }
+      render();
+    };
+    socket.onmessage = (event) => {
+      game.receive_server(event.data);
+      render();
+    };
+    socket.onerror = () => {
+      game.set_notice("WebSocket connection failed.");
+      render();
+    };
+    socket.onclose = () => {
+      if (state().phase !== "finished") {
+        game.set_notice("Connection to the server closed.");
+        render();
+      }
+    };
+    render();
+  } catch (error) {
+    game.set_notice(error.message ?? String(error));
+    render();
+  }
+}
+function flushOutgoing() {
+  const payload = game.take_outgoing();
+  if (!payload) return;
+  if (socket?.readyState === WebSocket.OPEN) socket.send(payload);
+  else pendingPayload = payload;
+}
 function fileFor(piece, owner) {
   const code = pieceFiles[piece];
   if (!code) return null;
@@ -55,17 +107,21 @@ function render() {
   notice.textContent = current.notice;
   app.setAttribute("aria-busy", "false");
   if (current.phase === "setup") {
-    app.innerHTML = `<section class="setup"><h2>Set up a match</h2><p>Each player secretly places 21 pieces in their home rows. Pass the device between private deployment screens.</p><div class="controls"><label>First move<select id="first-player"><option>White</option><option>Black</option></select></label><button class="primary" id="start">Begin deployment</button></div></section>`;
+    app.innerHTML = `<section class="setup"><h2>Set up a match</h2><p>Choose local hot-seat play or create/join a server-hosted room.</p><div class="controls"><label>First move<select id="first-player"><option>White</option><option>Black</option></select></label><button class="primary" id="start">Local hot-seat</button></div><hr/><h3>Network match</h3><div class="controls"><label>Server URL<input id="server-url" type="url" value="${escapeHtml(new URLSearchParams(window.location.search).get("server") ?? window.location.origin)}"/></label><button id="create-room">Create room</button></div><div class="controls"><label>Room code<input id="room-code" value="${escapeHtml(roomCode)}"/></label><button id="join-room">Join room</button></div></section>`;
     const requestedFirst = new URLSearchParams(window.location.search).get("first_player");
     if (requestedFirst?.toLowerCase() === "black") app.querySelector("#first-player").value = "Black";
     app.querySelector("#start").addEventListener("click", () => { game.start(app.querySelector("#first-player").value); render(); });
+    app.querySelector("#create-room").addEventListener("click", () => connectNetwork(app.querySelector("#server-url").value, app.querySelector("#first-player").value, ""));
+    app.querySelector("#join-room").addEventListener("click", () => connectNetwork(app.querySelector("#server-url").value, app.querySelector("#first-player").value, app.querySelector("#room-code").value));
   } else if (current.phase === "handoff") {
     app.innerHTML = `<section class="handoff"><h2>Pass the device to ${current.player}</h2><p>The board and ranks are covered until the next player is ready.</p><button class="primary" id="ready">Ready — reveal my view</button></section>`;
     app.querySelector("#ready").addEventListener("click", () => { game.ready(); render(); });
   } else if (current.phase === "deploy") {
-    app.innerHTML = `<section class="match"><div class="board-wrap">${boardMarkup(null, current.deployment)}</div><aside class="side-panel"><h2>${current.player} deployment</h2><p>Your layout stays private.</p><img class="piece-preview" src="${assets}GotG-${pieceFiles[current.next_piece] ?? "001"}${current.player === "White" ? "W" : "B"}.svg" alt="Current piece" onerror="this.hidden=true"/><p>Next: <strong>${current.next_piece ?? "Complete"}</strong></p><p>${current.placed} of 21 placed</p><button id="random-deploy">Randomize remaining pieces</button><p class="notice">Click an empty square in your three home rows.</p></aside></section>`;
-    app.querySelector("#random-deploy").addEventListener("click", () => { game.random_deploy(); render(); });
-    app.querySelectorAll(".square").forEach((button) => button.addEventListener("click", () => { game.deploy(Number(button.dataset.row), Number(button.dataset.col)); render(); }));
+    app.innerHTML = `<section class="match"><div class="board-wrap">${boardMarkup(null, current.deployment)}</div><aside class="side-panel"><h2>${current.player} deployment</h2><p>Your layout stays private.</p><img class="piece-preview" src="${assets}GotG-${pieceFiles[current.next_piece] ?? "001"}${current.player === "White" ? "W" : "B"}.svg" alt="Current piece" onerror="this.hidden=true"/><p>Next: <strong>${current.next_piece ?? "Complete"}</strong></p><p>${current.placed} of 21 placed</p>${current.network ? `<p>Room code: <strong>${escapeHtml(roomCode)}</strong></p>` : ""}<button id="random-deploy">Randomize remaining pieces</button><p class="notice">Click an empty square in your three home rows.</p></aside></section>`;
+    app.querySelector("#random-deploy").addEventListener("click", () => { game.random_deploy(); flushOutgoing(); render(); });
+    app.querySelectorAll(".square").forEach((button) => button.addEventListener("click", () => { game.deploy(Number(button.dataset.row), Number(button.dataset.col)); flushOutgoing(); render(); }));
+  } else if (current.phase === "waiting") {
+    app.innerHTML = `<section class="handoff"><h2>Waiting for the other player</h2><p>Room code: <strong>${escapeHtml(roomCode)}</strong></p><p>${escapeHtml(current.notice)}</p></section>`;
   } else {
     const view = current.view;
     if (current.phase === "finished") {
@@ -90,6 +146,7 @@ function render() {
         const from = selected;
         selected = null;
         game.move_piece(from.row, from.col, row, col);
+        flushOutgoing();
         render();
         return;
       }
@@ -100,9 +157,9 @@ function render() {
         notice.textContent = "Choose an adjacent destination.";
       }
     }));
-    app.querySelector("#draw")?.addEventListener("click", () => { game.offer_draw(); render(); });
-    app.querySelector("#accept")?.addEventListener("click", () => { game.respond_draw(true); render(); });
-    app.querySelector("#decline")?.addEventListener("click", () => { game.respond_draw(false); render(); });
+    app.querySelector("#draw")?.addEventListener("click", () => { game.offer_draw(); flushOutgoing(); render(); });
+    app.querySelector("#accept")?.addEventListener("click", () => { game.respond_draw(true); flushOutgoing(); render(); });
+    app.querySelector("#decline")?.addEventListener("click", () => { game.respond_draw(false); flushOutgoing(); render(); });
   }
 }
 function escapeHtml(text) { return String(text).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]); }

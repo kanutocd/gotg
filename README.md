@@ -12,7 +12,7 @@ The Ratatui hot-seat interface asks who moves first, then gives each player a pr
 
 The CLI can also play through `gotg-server`. Start the server, then run `cargo run -p gotg-cli`. By default, press `n` to create a room or set `GOTG_ROOM_CODE` and press `j` to join. For scripted startup, use `--mode create|join|interactive` or `GOTG_MODE=create|join|interactive`; interactive remains the default. Join mode requires a room code. CLI arguments override environment settings: `--server URL`, `--room CODE`, and `--first-player white|black`. The matching environment variables are `GOTG_SERVER`, `GOTG_ROOM_CODE`, and `GOTG_FIRST_PLAYER`. The CLI displays the room code for the other player; deployments and moves are sent through the server's versioned WebSocket protocol.
 
-The native desktop client supports local hot-seat and server-hosted rooms; its setup screen accepts the server URL and room code. It also reads `GOTG_SERVER`, `GOTG_ROOM_CODE`, `GOTG_FIRST_PLAYER`, and `GOTG_MODE` at launch. The browser client accepts `?first_player=white` or `?first_player=black` in its URL.
+The native desktop client supports local hot-seat and server-hosted rooms; its setup screen accepts the server URL and room code. It also reads `GOTG_SERVER`, `GOTG_ROOM_CODE`, `GOTG_FIRST_PLAYER`, and `GOTG_MODE` at launch. The browser client can create or join server-hosted rooms from its setup screen and accepts `?server=URL`, `?room=CODE`, and `?first_player=white|black` URL parameters.
 
 ## Native desktop and browser clients
 
@@ -30,7 +30,7 @@ Build the WebAssembly browser client with `crates/gotg-web/build.sh`, then serve
 cargo run -p gotg-server
 ```
 
-The server listens on `0.0.0.0:3000` by default. Set `GOTG_BIND` or pass `--bind ADDRESS` to choose another socket address; the command-line argument takes precedence. Enable lifecycle and protocol-type logs with `--verbose` or `VERBOSE=1`. Verbose logs omit reconnect tokens, deployments, and hidden ranks. Room state is held in memory and is lost when the process exits.
+The server listens on `0.0.0.0:3000` by default. Set `GOTG_BIND` or pass `--bind ADDRESS` to choose another socket address; the command-line argument takes precedence. Browser CORS origins default to `*`; set `GOTG_CORS_ORIGINS` to a comma-separated exact-origin allowlist (for example, `http://localhost:8000,http://127.0.0.1:8000`) or pass one or more `--cors-origin ORIGIN` arguments. Command-line origins replace the environment list. Enable lifecycle and protocol-type logs with `--verbose` or `VERBOSE=1`. Verbose logs omit reconnect tokens, deployments, and hidden ranks. Room state is held in memory and is lost when the process exits.
 
 Create a room and choose the first player:
 

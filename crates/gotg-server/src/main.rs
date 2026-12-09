@@ -1,9 +1,11 @@
 use axum::{
+    body::Body,
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
         Path, Query, State,
     },
-    http::StatusCode,
+    http::{header, HeaderValue, Request, StatusCode},
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
@@ -19,10 +21,21 @@ use serde_json::json;
 use std::sync::{Arc, Mutex};
 use tokio::{net::TcpListener, sync::mpsc};
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct AppState {
     rooms: Arc<Mutex<RoomManager>>,
     verbose: bool,
+    cors_origins: Vec<String>,
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self {
+            rooms: Arc::default(),
+            verbose: false,
+            cors_origins: vec!["*".into()],
+        }
+    }
 }
 
 fn verbose(state: &AppState, message: impl std::fmt::Display) {
@@ -33,6 +46,51 @@ fn verbose(state: &AppState, message: impl std::fmt::Display) {
 
 async fn health() -> impl IntoResponse {
     Json(json!({"status":"ok","service":"gotg-server","protocol_version":1}))
+}
+
+async fn cors(State(state): State<AppState>, request: Request<Body>, next: Next) -> Response {
+    let origin = request.headers().get(header::ORIGIN).cloned();
+    if request.method() == axum::http::Method::OPTIONS {
+        let mut response = StatusCode::NO_CONTENT.into_response();
+        add_cors_headers(response.headers_mut(), origin.as_ref(), &state.cors_origins);
+        return response;
+    }
+    let mut response = next.run(request).await;
+    add_cors_headers(response.headers_mut(), origin.as_ref(), &state.cors_origins);
+    response
+}
+
+fn add_cors_headers(
+    headers: &mut axum::http::HeaderMap,
+    origin: Option<&HeaderValue>,
+    allowed_origins: &[String],
+) {
+    let allowed_origin = if allowed_origins.iter().any(|allowed| allowed == "*") {
+        Some(HeaderValue::from_static("*"))
+    } else {
+        origin
+            .filter(|origin| {
+                origin
+                    .to_str()
+                    .is_ok_and(|origin| allowed_origins.iter().any(|allowed| allowed == origin))
+            })
+            .cloned()
+    };
+    let Some(allowed_origin) = allowed_origin else {
+        return;
+    };
+    headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, allowed_origin);
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_METHODS,
+        HeaderValue::from_static("GET, POST, OPTIONS"),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_HEADERS,
+        HeaderValue::from_static("content-type"),
+    );
+    if !allowed_origins.iter().any(|allowed| allowed == "*") {
+        headers.insert(header::VARY, HeaderValue::from_static("Origin"));
+    }
 }
 
 async fn list_rooms(State(state): State<AppState>) -> Response {
@@ -225,6 +283,7 @@ async fn main() -> anyhow::Result<()> {
         listener,
         app(AppState {
             verbose: config.verbose,
+            cors_origins: config.cors_origins,
             ..AppState::default()
         }),
     )
@@ -235,12 +294,19 @@ async fn main() -> anyhow::Result<()> {
 struct ServerConfig {
     bind_address: String,
     verbose: bool,
+    cors_origins: Vec<String>,
 }
 
 impl ServerConfig {
     fn from_env_and_args() -> anyhow::Result<Self> {
         let mut bind_address = std::env::var("GOTG_BIND").unwrap_or_else(|_| "0.0.0.0:3000".into());
         let mut verbose = std::env::var("VERBOSE").is_ok_and(|value| value == "1");
+        let mut cors_origins = std::env::var("GOTG_CORS_ORIGINS")
+            .ok()
+            .map(|origins| parse_origins(&origins))
+            .transpose()?
+            .unwrap_or_else(|| vec!["*".into()]);
+        let mut cors_origins_overridden = false;
         let mut args = std::env::args().skip(1);
         while let Some(arg) = args.next() {
             match arg.as_str() {
@@ -250,9 +316,19 @@ impl ServerConfig {
                         .ok_or_else(|| anyhow::anyhow!("missing address after {arg}"))?;
                 }
                 "--verbose" => verbose = true,
+                "--cors-origin" => {
+                    let origin = args
+                        .next()
+                        .ok_or_else(|| anyhow::anyhow!("missing origin after {arg}"))?;
+                    if !cors_origins_overridden {
+                        cors_origins.clear();
+                        cors_origins_overridden = true;
+                    }
+                    cors_origins.push(origin);
+                }
                 "--help" | "-h" => {
                     println!(
-                    "gotg-server [--bind ADDRESS] [--verbose]\nEnvironment: GOTG_BIND (default 0.0.0.0:3000), VERBOSE=1"
+                    "gotg-server [--bind ADDRESS] [--verbose] [--cors-origin ORIGIN ...]\nEnvironment: GOTG_BIND (default 0.0.0.0:3000), VERBOSE=1, GOTG_CORS_ORIGINS (comma-separated; default *)"
                 );
                     std::process::exit(0);
                 }
@@ -262,8 +338,22 @@ impl ServerConfig {
         Ok(Self {
             bind_address,
             verbose,
+            cors_origins,
         })
     }
+}
+
+fn parse_origins(value: &str) -> anyhow::Result<Vec<String>> {
+    let origins: Vec<_> = value
+        .split(',')
+        .map(str::trim)
+        .filter(|origin| !origin.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if origins.is_empty() {
+        anyhow::bail!("GOTG_CORS_ORIGINS must contain at least one origin");
+    }
+    Ok(origins)
 }
 
 fn app(state: AppState) -> Router {
@@ -272,6 +362,7 @@ fn app(state: AppState) -> Router {
         .route("/rooms", get(list_rooms).post(create_room))
         .route("/rooms/:code/join", post(join_room))
         .route("/rooms/:code/ws", get(websocket))
+        .layer(middleware::from_fn_with_state(state.clone(), cors))
         .with_state(state)
 }
 
@@ -286,6 +377,32 @@ mod tests {
         time::{timeout, Duration},
     };
     use tokio_tungstenite::{connect_async, tungstenite::Message as ClientWsMessage};
+
+    #[test]
+    fn browser_cors_headers_allow_json_room_requests() {
+        let origin = HeaderValue::from_static("http://browser.local:8000");
+        let allowed = vec!["http://browser.local:8000".to_owned()];
+        let mut headers = axum::http::HeaderMap::new();
+        add_cors_headers(&mut headers, Some(&origin), &allowed);
+        assert_eq!(headers[header::ACCESS_CONTROL_ALLOW_ORIGIN], origin);
+        assert!(headers[header::ACCESS_CONTROL_ALLOW_METHODS]
+            .to_str()
+            .expect("allow methods")
+            .contains("POST"));
+        assert_eq!(
+            headers[header::ACCESS_CONTROL_ALLOW_HEADERS],
+            "content-type"
+        );
+
+        headers.clear();
+        let rejected = HeaderValue::from_static("http://unlisted.local:8000");
+        add_cors_headers(&mut headers, Some(&rejected), &allowed);
+        assert!(!headers.contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN));
+        assert_eq!(
+            parse_origins("http://one.local, http://two.local").expect("parse origins"),
+            ["http://one.local", "http://two.local"]
+        );
+    }
 
     fn deployment(player: Player) -> Vec<DeploymentPiece> {
         ARMY.iter()
@@ -348,6 +465,7 @@ mod tests {
         let state = AppState {
             rooms: Arc::new(Mutex::new(manager)),
             verbose: false,
+            cors_origins: vec!["*".into()],
         };
         let listener = TcpListener::bind("127.0.0.1:0")
             .await

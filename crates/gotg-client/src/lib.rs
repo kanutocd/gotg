@@ -338,6 +338,7 @@ impl ClientConfig {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn parse_startup_mode(value: &str) -> Result<ClientStartupMode, String> {
     match value.to_lowercase().as_str() {
         "" | "interactive" => Ok(ClientStartupMode::Interactive),
