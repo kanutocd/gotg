@@ -61,7 +61,8 @@ function render() {
     app.innerHTML = `<section class="handoff"><h2>Pass the device to ${current.player}</h2><p>The board and ranks are covered until the next player is ready.</p><button class="primary" id="ready">Ready — reveal my view</button></section>`;
     app.querySelector("#ready").addEventListener("click", () => { game.ready(); render(); });
   } else if (current.phase === "deploy") {
-    app.innerHTML = `<section class="match"><div class="board-wrap">${boardMarkup(null, current.deployment)}</div><aside class="side-panel"><h2>${current.player} deployment</h2><p>Your layout stays private.</p><img class="piece-preview" src="${assets}GotG-${pieceFiles[current.next_piece] ?? "001"}${current.player === "White" ? "W" : "B"}.svg" alt="Current piece" onerror="this.hidden=true"/><p>Next: <strong>${current.next_piece ?? "Complete"}</strong></p><p>${current.placed} of 21 placed</p><p class="notice">Click an empty square in your three home rows.</p></aside></section>`;
+    app.innerHTML = `<section class="match"><div class="board-wrap">${boardMarkup(null, current.deployment)}</div><aside class="side-panel"><h2>${current.player} deployment</h2><p>Your layout stays private.</p><img class="piece-preview" src="${assets}GotG-${pieceFiles[current.next_piece] ?? "001"}${current.player === "White" ? "W" : "B"}.svg" alt="Current piece" onerror="this.hidden=true"/><p>Next: <strong>${current.next_piece ?? "Complete"}</strong></p><p>${current.placed} of 21 placed</p><button id="random-deploy">Randomize remaining pieces</button><p class="notice">Click an empty square in your three home rows.</p></aside></section>`;
+    app.querySelector("#random-deploy").addEventListener("click", () => { game.random_deploy(); render(); });
     app.querySelectorAll(".square").forEach((button) => button.addEventListener("click", () => { game.deploy(Number(button.dataset.row), Number(button.dataset.col)); render(); }));
   } else {
     const view = current.view;

@@ -1,5 +1,6 @@
 use gotg_client::{
-    place_deployment_piece, ClientSession, ClientStatus, DeploymentError, HotSeatSetup,
+    place_deployment_piece, randomize_deployment, ClientSession, ClientStatus, DeploymentError,
+    HotSeatSetup,
 };
 use gotg_protocol::{ChallengeResult, ClientCommand, Player, Position, ViewGameState, ROSTER};
 use wasm_bindgen::prelude::*;
@@ -72,6 +73,16 @@ impl WebGame {
                 }
             }
         }
+    }
+
+    pub fn random_deploy(&mut self) {
+        let Screen::Deploy(player) = self.screen else {
+            self.notice = "Deployment is not active.".into();
+            return;
+        };
+        randomize_deployment(&mut self.setup.deployments, player);
+        self.screen = Screen::Handoff(player.opponent(), true);
+        self.notice = format!("Random deployment complete for {player:?}.");
     }
 
     pub fn ready(&mut self) {

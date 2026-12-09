@@ -7,3 +7,5 @@ edition.workspace = true
 gotg-core = { path = "../gotg-core" }
 gotg-protocol = { path = "../gotg-protocol" }
 thiserror.workspace = true
+rand = "0.8"
+getrandom = { version = "0.2", features = ["js"] }

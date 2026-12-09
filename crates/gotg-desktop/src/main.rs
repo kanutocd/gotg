@@ -1,6 +1,7 @@
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
 use gotg_client::{
-    place_deployment_piece, ClientSession, ClientStatus, DeploymentError, HotSeatSetup,
+    place_deployment_piece, randomize_deployment, ClientSession, ClientStatus, DeploymentError,
+    HotSeatSetup,
 };
 use gotg_protocol::{
     ChallengeResult, ClientCommand, MaskedPiece, Piece, Player, Position, ViewGameState, ROSTER,
@@ -262,6 +263,10 @@ impl eframe::App for GameApp {
                             ui.vertical(|ui| {
                                 ui.heading(format!("{player:?} deployment"));
                                 ui.label("Your ranks remain hidden from the next player.");
+                                if ui.button("Randomize remaining pieces").clicked() {
+                                    randomize_deployment(&mut self.setup.deployments, player);
+                                    self.screen = Screen::Handoff(player.opponent(), true);
+                                }
                                 ui.separator();
                                 if let Some(piece) = ROSTER.get(
                                     self.setup.deployments[usize::from(player == Player::Black)]

@@ -5,6 +5,8 @@ use gotg_core::{
 use gotg_protocol::{
     ClientCommand, ClientMessage, DeploymentPiece, ServerEvent, ServerMessage, PROTOCOL_VERSION,
 };
+use rand::seq::SliceRandom;
+use rand::thread_rng;
 use std::collections::BTreeSet;
 use thiserror::Error;
 
@@ -56,6 +58,34 @@ pub fn place_deployment_piece(
         .ok_or(DeploymentError::Complete)?;
     army.push(DeploymentPiece { piece, position });
     Ok(piece)
+}
+
+/// Randomly completes a player's deployment while preserving any pieces already placed.
+pub fn randomize_deployment(deployments: &mut [Vec<DeploymentPiece>; 2], player: Player) {
+    let army = &mut deployments[usize::from(player == Player::Black)];
+    let mut remaining_pieces = ROSTER.to_vec();
+    for placed in army.iter() {
+        if let Some(index) = remaining_pieces
+            .iter()
+            .position(|piece| *piece == placed.piece)
+        {
+            remaining_pieces.remove(index);
+        }
+    }
+    let start_row = if player == Player::White { 0 } else { 5 };
+    let mut open_squares: Vec<_> = (start_row..start_row + 3)
+        .flat_map(|row| (0..9).map(move |col| Position { row, col }))
+        .filter(|position| army.iter().all(|placed| placed.position != *position))
+        .collect();
+    let mut rng = thread_rng();
+    remaining_pieces.shuffle(&mut rng);
+    open_squares.shuffle(&mut rng);
+    army.extend(
+        remaining_pieces
+            .into_iter()
+            .zip(open_squares)
+            .map(|(piece, position)| DeploymentPiece { piece, position }),
+    );
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -319,6 +349,28 @@ fn local_actor(state: &GameState) -> Option<Player> {
 mod tests {
     use super::*;
     use gotg_core::{Position, ROSTER as ARMY};
+
+    #[test]
+    fn random_deployment_completes_a_valid_army_and_preserves_existing_placements() {
+        let mut deployments = [Vec::new(), Vec::new()];
+        let original = DeploymentPiece {
+            piece: ARMY[0],
+            position: Position { row: 0, col: 0 },
+        };
+        deployments[0].push(original.clone());
+        randomize_deployment(&mut deployments, Player::White);
+
+        assert_eq!(deployments[0].len(), ARMY.len());
+        assert!(deployments[0].contains(&original));
+        assert!(gotg_core::validate_deployment(
+            Player::White,
+            &deployments[0]
+                .iter()
+                .map(|piece| (piece.piece, piece.position))
+                .collect::<Vec<_>>()
+        )
+        .is_ok());
+    }
 
     fn deployment(owner: Player) -> Vec<DeploymentPiece> {
         ARMY.iter()

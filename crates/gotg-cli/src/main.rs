@@ -4,7 +4,8 @@ use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
 use gotg_client::{
-    place_deployment_piece, ClientSession, ClientStatus, DeploymentError, HotSeatSetup,
+    place_deployment_piece, randomize_deployment, ClientSession, ClientStatus, DeploymentError,
+    HotSeatSetup,
 };
 use gotg_core::ROSTER;
 use gotg_protocol::{
@@ -62,7 +63,8 @@ impl App {
                     self.screen = Screen::Deploy(Player::White);
                     self.cursor = home_start(Player::White);
                     self.notice =
-                        "Place each piece in your three home rows; press Enter to place.".into();
+                        "Place with Enter, or press r to randomize the remaining deployment."
+                            .into();
                 }
                 _ => {}
             },
@@ -108,6 +110,12 @@ impl App {
 
     fn handle_deploy(&mut self, player: Player, key: KeyCode) {
         match key {
+            KeyCode::Char('r') => {
+                randomize_deployment(&mut self.setup.deployments, player);
+                self.screen = Screen::Handoff(player.opponent(), true);
+                self.notice =
+                    format!("Random deployment complete for {player:?}. Pass the device.");
+            }
             KeyCode::Left => self.cursor.col = self.cursor.col.saturating_sub(1),
             KeyCode::Right => self.cursor.col = (self.cursor.col + 1).min(8),
             KeyCode::Up => self.cursor.row = (self.cursor.row + 1).min(home_end(player)),
