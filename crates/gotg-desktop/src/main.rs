@@ -1,7 +1,7 @@
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
 use gotg_client::{
-    place_deployment_piece, randomize_deployment, ClientConfig, ClientSession, ClientStatus,
-    DeploymentError, HotSeatSetup,
+    place_deployment_piece, randomize_deployment, ClientConfig, ClientSession, ClientStartupMode,
+    ClientStatus, DeploymentError, HotSeatSetup, NetworkConnection,
 };
 use gotg_protocol::{
     ChallengeResult, ClientCommand, MaskedPiece, Piece, Player, Position, ViewGameState, ROSTER,
@@ -15,6 +15,7 @@ enum Screen {
     Handoff(Player, bool),
     Playing,
     Finished,
+    Waiting,
 }
 
 struct GameApp {
@@ -24,10 +25,15 @@ struct GameApp {
     selected: Option<Position>,
     notice: String,
     textures: BTreeMap<(Player, Piece), TextureHandle>,
+    config: ClientConfig,
+    room_code_input: String,
+    network: Option<NetworkConnection>,
+    startup_pending: bool,
 }
 
 impl GameApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let config = ClientConfig::from_env();
         let mut textures = BTreeMap::new();
         for owner in [Player::White, Player::Black] {
             for piece in ROSTER {
@@ -47,13 +53,87 @@ impl GameApp {
         Self {
             screen: Screen::FirstTurn,
             setup: HotSeatSetup {
-                first_player: ClientConfig::from_env().first_player,
+                first_player: config.first_player,
                 ..HotSeatSetup::default()
             },
             session: None,
             selected: None,
             notice: "Choose who moves first, then deploy your army.".into(),
             textures,
+            room_code_input: config.room_code.clone().unwrap_or_default(),
+            startup_pending: config.startup_mode != ClientStartupMode::Interactive,
+            config,
+            network: None,
+        }
+    }
+
+    fn connect_room(&mut self, room_code: Option<&str>) {
+        match NetworkConnection::open(&self.config.server_url, room_code, self.setup.first_player) {
+            Ok(network) => {
+                let player = network.credentials.player;
+                self.room_code_input = network.credentials.room_code.clone();
+                self.setup.deployments = [Vec::with_capacity(21), Vec::with_capacity(21)];
+                self.session = Some(ClientSession::network(player));
+                self.screen = Screen::Deploy(player);
+                self.notice = format!(
+                    "Room {} as {player:?}. Deploy privately.",
+                    network.credentials.room_code
+                );
+                self.network = Some(network);
+            }
+            Err(error) => self.notice = error,
+        }
+    }
+
+    fn finish_deployment(&mut self, player: Player) {
+        if let Some(network) = &self.network {
+            let command = ClientCommand::Deploy {
+                pieces: self.setup.deployments[usize::from(player == Player::Black)].clone(),
+            };
+            let message = gotg_protocol::ClientMessage {
+                version: gotg_protocol::PROTOCOL_VERSION,
+                command,
+            };
+            if network.commands.send(message).is_ok() {
+                self.screen = Screen::Waiting;
+                self.notice =
+                    format!("Deployment sent for {player:?}; waiting for the other player.");
+            } else {
+                self.notice = "Network connection closed before deployment was sent.".into();
+            }
+        } else {
+            self.screen = Screen::Handoff(player.opponent(), true);
+        }
+    }
+
+    fn poll_network(&mut self) {
+        let messages: Vec<_> = self
+            .network
+            .as_ref()
+            .map(|network| network.events.try_iter().collect())
+            .unwrap_or_default();
+        for message in messages {
+            let Some(session) = self.session.as_mut() else {
+                continue;
+            };
+            if let Err(error) = session.receive(message) {
+                self.notice = error.to_string();
+                continue;
+            }
+            match session.status() {
+                ClientStatus::InProgress => self.screen = Screen::Playing,
+                ClientStatus::Finished => self.screen = Screen::Finished,
+                ClientStatus::WaitingForOpponent | ClientStatus::SetupAccepted => {
+                    self.screen = Screen::Waiting
+                }
+                ClientStatus::Failed => {
+                    self.notice = session.last_error().unwrap_or("Network error").to_owned()
+                }
+                _ => {}
+            }
+            if let Some((result, _)) = session.last_challenge() {
+                self.notice = format!("Challenge: {result:?}");
+            }
         }
     }
 
@@ -76,11 +156,22 @@ impl GameApp {
     }
 
     fn command(&mut self, command: ClientCommand) {
-        let Some(session) = self.session.as_mut() else {
-            return;
+        let result = match self.session.as_mut() {
+            Some(session) => session.dispatch(command),
+            None => return,
         };
-        match session.dispatch(command) {
+        match result {
             Ok(outcome) => {
+                if let Some(message) = outcome.outgoing {
+                    if let Some(network) = &self.network {
+                        if network.commands.send(message).is_ok() {
+                            self.notice = "Command sent; awaiting server.".into();
+                        } else {
+                            self.notice = "Network connection closed.".into();
+                        }
+                    }
+                    return;
+                }
                 self.notice = match outcome.challenge {
                     Some(ChallengeResult::AttackerWins) => "Challenge: attacker wins.".into(),
                     Some(ChallengeResult::DefenderWins) => "Challenge: defender wins.".into(),
@@ -88,6 +179,9 @@ impl GameApp {
                         "Challenge: both pieces are eliminated.".into()
                     }
                     None => "Action accepted.".into(),
+                };
+                let Some(session) = self.session.as_ref() else {
+                    return;
                 };
                 self.screen = if session.status() == ClientStatus::Finished {
                     Screen::Finished
@@ -191,6 +285,22 @@ impl GameApp {
 
 impl eframe::App for GameApp {
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.poll_network();
+        if self.startup_pending {
+            self.startup_pending = false;
+            match self.config.startup_mode {
+                ClientStartupMode::CreateRoom => self.connect_room(None),
+                ClientStartupMode::JoinRoom => {
+                    let room = self.config.room_code.clone();
+                    if let Some(room) = room {
+                        self.connect_room(Some(&room));
+                    } else {
+                        self.notice = "Join mode requires GOTG_ROOM_CODE.".into();
+                    }
+                }
+                ClientStartupMode::Interactive => {}
+            }
+        }
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
@@ -205,7 +315,7 @@ impl eframe::App for GameApp {
                 ui.add_space(14.0);
                 match self.screen {
                     Screen::FirstTurn => {
-                        ui.label("A private hot-seat match");
+                        ui.label("Choose local hot-seat or a server-hosted match.");
                         ui.horizontal(|ui| {
                             ui.label("First move");
                             egui::ComboBox::from_id_salt("first-player")
@@ -223,9 +333,31 @@ impl eframe::App for GameApp {
                                     );
                                 });
                         });
-                        if ui.button("Begin White deployment").clicked() {
+                        if ui.button("Begin local hot-seat").clicked() {
                             self.screen = Screen::Deploy(Player::White);
                         }
+                        ui.separator();
+                        ui.label("Network match");
+                        ui.horizontal(|ui| {
+                            ui.label("Server");
+                            ui.text_edit_singleline(&mut self.config.server_url);
+                        });
+                        if ui.button("Create room").clicked() {
+                            self.connect_room(None);
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label("Room code");
+                            ui.text_edit_singleline(&mut self.room_code_input);
+                            if ui.button("Join room").clicked() {
+                                let room = self.room_code_input.trim().to_owned();
+                                if room.is_empty() {
+                                    self.notice = "Enter a room code to join.".into();
+                                } else {
+                                    self.connect_room(Some(&room));
+                                }
+                            }
+                        });
+                        ui.label(&self.notice);
                     }
                     Screen::Deploy(player) => {
                         ui.horizontal_top(|ui| {
@@ -257,7 +389,7 @@ impl eframe::App for GameApp {
                                         .len();
                                         self.notice = format!("Placed {} of 21: {piece:?}", placed);
                                         if placed == ROSTER.len() {
-                                            self.screen = Screen::Handoff(player.opponent(), true);
+                                            self.finish_deployment(player);
                                         }
                                     }
                                 }
@@ -268,7 +400,7 @@ impl eframe::App for GameApp {
                                 ui.label("Your ranks remain hidden from the next player.");
                                 if ui.button("Randomize remaining pieces").clicked() {
                                     randomize_deployment(&mut self.setup.deployments, player);
-                                    self.screen = Screen::Handoff(player.opponent(), true);
+                                    self.finish_deployment(player);
                                 }
                                 ui.separator();
                                 if let Some(piece) = ROSTER.get(
@@ -305,6 +437,14 @@ impl eframe::App for GameApp {
                                     self.screen = Screen::Playing;
                                 }
                             }
+                        });
+                    }
+                    Screen::Waiting => {
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(100.0);
+                            ui.heading("Waiting for the other player");
+                            ui.label(format!("Room code: {}", self.room_code_input));
+                            ui.label(&self.notice);
                         });
                     }
                     Screen::Playing | Screen::Finished => {
