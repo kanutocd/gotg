@@ -302,13 +302,24 @@ impl GameApp {
                     ui.scope_id().with((row_from_top, col)),
                     Sense::click_and_drag(),
                 );
-                if response.drag_started()
-                    && view.is_some_and(|view| {
-                        pieces.iter().any(|(at, owner, rank)| {
-                            *at == position && *owner == view.viewer && rank.is_some()
-                        }) && matches!(&view.state, ViewGameState::InProgress { turn, .. } if *turn == view.viewer)
-                    })
-                {
+                let draggable = view.is_some_and(|view| {
+                    pieces.iter().any(|(at, owner, rank)| {
+                        *at == position && *owner == view.viewer && rank.is_some()
+                    }) && matches!(&view.state, ViewGameState::InProgress { turn, .. } if *turn == view.viewer)
+                });
+                if response.hovered() {
+                    let cursor = if self.drag_from.is_some()
+                        && ui.input(|input| input.pointer.primary_down())
+                    {
+                        egui::CursorIcon::Grabbing
+                    } else if draggable {
+                        egui::CursorIcon::Grab
+                    } else {
+                        egui::CursorIcon::Default
+                    };
+                    ui.ctx().set_cursor_icon(cursor);
+                }
+                if response.drag_started() && draggable {
                     self.drag_from = Some(position);
                 }
                 if response.clicked() {
