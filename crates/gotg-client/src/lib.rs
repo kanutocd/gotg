@@ -1,12 +1,44 @@
 use gotg_core::{
-    BoardState, ChallengeResult, GameError, GameState, PieceId, PlacedPiece, Player, PlayerView,
-    ViewGameState,
+    BoardState, ChallengeResult, GameError, GameState, Piece, PieceId, PlacedPiece, Player,
+    PlayerView, Position, ViewGameState, ROSTER,
 };
 use gotg_protocol::{
     ClientCommand, ClientMessage, DeploymentPiece, ServerEvent, ServerMessage, PROTOCOL_VERSION,
 };
 use std::collections::BTreeSet;
 use thiserror::Error;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DeploymentError {
+    OutsideHome,
+    Occupied,
+    Complete,
+}
+
+/// Adds the next roster piece to a player's deployment after checking the home zone and square.
+pub fn place_deployment_piece(
+    deployments: &mut [Vec<DeploymentPiece>; 2],
+    player: Player,
+    position: Position,
+) -> Result<Piece, DeploymentError> {
+    let in_home = match player {
+        Player::White => position.row <= 2,
+        Player::Black => position.row >= 5,
+    };
+    if !in_home {
+        return Err(DeploymentError::OutsideHome);
+    }
+    let army = &mut deployments[usize::from(player == Player::Black)];
+    if army.iter().any(|placed| placed.position == position) {
+        return Err(DeploymentError::Occupied);
+    }
+    let piece = ROSTER
+        .get(army.len())
+        .copied()
+        .ok_or(DeploymentError::Complete)?;
+    army.push(DeploymentPiece { piece, position });
+    Ok(piece)
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ClientMode {

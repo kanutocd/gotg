@@ -3,7 +3,7 @@ use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
-use gotg_client::{ClientSession, ClientStatus};
+use gotg_client::{place_deployment_piece, ClientSession, ClientStatus, DeploymentError};
 use gotg_core::ROSTER;
 use gotg_protocol::{
     ChallengeResult, ClientCommand, DeploymentPiece, MaskedPiece, Piece, Player, PlayerView,
@@ -118,25 +118,27 @@ impl App {
                     .max(home_start(player).row)
             }
             KeyCode::Enter => {
-                let army = &mut self.deployments[player_index(player)];
-                if army.iter().any(|piece| piece.position == self.cursor) {
-                    self.notice =
-                        "That square is already occupied. Move the cursor to an empty square."
-                            .into();
-                } else {
-                    let piece = ROSTER[army.len()];
-                    army.push(DeploymentPiece {
-                        piece,
-                        position: self.cursor,
-                    });
-                    if army.len() == ROSTER.len() {
-                        self.screen = Screen::Handoff(player.opponent(), true);
-                        self.notice = format!(
-                            "{player:?} deployment is hidden. Pass the device to {:?}.",
-                            player.opponent()
-                        );
-                    } else {
-                        self.notice = format!("Placed {} of 21: {piece:?}", army.len());
+                match place_deployment_piece(&mut self.deployments, player, self.cursor) {
+                    Err(DeploymentError::Occupied) => {
+                        self.notice =
+                            "That square is already occupied. Move the cursor to an empty square."
+                                .into()
+                    }
+                    Err(DeploymentError::OutsideHome) => {
+                        self.notice = "Choose a square in your home rows.".into()
+                    }
+                    Err(DeploymentError::Complete) => {}
+                    Ok(piece) => {
+                        let placed = self.deployments[player_index(player)].len();
+                        if placed == ROSTER.len() {
+                            self.screen = Screen::Handoff(player.opponent(), true);
+                            self.notice = format!(
+                                "{player:?} deployment is hidden. Pass the device to {:?}.",
+                                player.opponent()
+                            );
+                        } else {
+                            self.notice = format!("Placed {} of 21: {piece:?}", placed);
+                        }
                     }
                 }
             }

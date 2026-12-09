@@ -1,5 +1,5 @@
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
-use gotg_client::{ClientSession, ClientStatus};
+use gotg_client::{place_deployment_piece, ClientSession, ClientStatus, DeploymentError};
 use gotg_protocol::{
     ChallengeResult, ClientCommand, DeploymentPiece, MaskedPiece, Piece, Player, Position,
     ViewGameState, ROSTER,
@@ -230,23 +230,29 @@ impl eframe::App for GameApp {
                                 .map(|item| (item.position, player, Some(item.piece)))
                                 .collect();
                             if let Some(position) = self.board(ui, &cells, None) {
-                                let valid_home = match player {
-                                    Player::White => position.row <= 2,
-                                    Player::Black => position.row >= 5,
-                                };
-                                let army =
-                                    &mut self.deployments[usize::from(player == Player::Black)];
-                                if !valid_home {
-                                    self.notice = "Choose a square in your three home rows.".into();
-                                } else if army.iter().any(|item| item.position == position) {
-                                    self.notice =
-                                        "That square is occupied; choose an empty square.".into();
-                                } else {
-                                    let piece = ROSTER[army.len()];
-                                    army.push(DeploymentPiece { piece, position });
-                                    self.notice = format!("Placed {} of 21: {piece:?}", army.len());
-                                    if army.len() == ROSTER.len() {
-                                        self.screen = Screen::Handoff(player.opponent(), true);
+                                match place_deployment_piece(
+                                    &mut self.deployments,
+                                    player,
+                                    position,
+                                ) {
+                                    Err(DeploymentError::OutsideHome) => {
+                                        self.notice =
+                                            "Choose a square in your three home rows.".into()
+                                    }
+                                    Err(DeploymentError::Occupied) => {
+                                        self.notice =
+                                            "That square is occupied; choose an empty square."
+                                                .into()
+                                    }
+                                    Err(DeploymentError::Complete) => {}
+                                    Ok(piece) => {
+                                        let placed = self.deployments
+                                            [usize::from(player == Player::Black)]
+                                        .len();
+                                        self.notice = format!("Placed {} of 21: {piece:?}", placed);
+                                        if placed == ROSTER.len() {
+                                            self.screen = Screen::Handoff(player.opponent(), true);
+                                        }
                                     }
                                 }
                             }

@@ -1,4 +1,4 @@
-use gotg_client::{ClientSession, ClientStatus};
+use gotg_client::{place_deployment_piece, ClientSession, ClientStatus, DeploymentError};
 use gotg_protocol::{
     ChallengeResult, ClientCommand, DeploymentPiece, Player, Position, ViewGameState, ROSTER,
 };
@@ -54,24 +54,24 @@ impl WebGame {
             self.notice = "Choose a board square.".into();
             return;
         };
-        let valid_home = match player {
-            Player::White => row <= 2,
-            Player::Black => row >= 5,
-        };
-        let army = &mut self.deployments[player_index(player)];
-        if !valid_home {
-            self.notice = format!("{player:?} can deploy only in their three home rows.");
-        } else if army.iter().any(|piece| piece.position == position) {
-            self.notice = "That square is occupied. Choose an empty home square.".into();
-        } else if let Some(piece) = ROSTER.get(army.len()).copied() {
-            army.push(DeploymentPiece { piece, position });
-            self.notice = format!("Placed {} of 21: {piece:?}.", army.len());
-            if army.len() == ROSTER.len() {
-                self.screen = Screen::Handoff(player.opponent(), true);
-                self.notice = format!(
-                    "{player:?} deployment is hidden. Pass the device to {:?}.",
-                    player.opponent()
-                );
+        match place_deployment_piece(&mut self.deployments, player, position) {
+            Err(DeploymentError::OutsideHome) => {
+                self.notice = format!("{player:?} can deploy only in their three home rows.")
+            }
+            Err(DeploymentError::Occupied) => {
+                self.notice = "That square is occupied. Choose an empty home square.".into()
+            }
+            Err(DeploymentError::Complete) => {}
+            Ok(piece) => {
+                let placed = self.deployments[player_index(player)].len();
+                self.notice = format!("Placed {} of 21: {piece:?}.", placed);
+                if placed == ROSTER.len() {
+                    self.screen = Screen::Handoff(player.opponent(), true);
+                    self.notice = format!(
+                        "{player:?} deployment is hidden. Pass the device to {:?}.",
+                        player.opponent()
+                    );
+                }
             }
         }
     }
