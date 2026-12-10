@@ -2,6 +2,11 @@
   "name": "@kanutocd/gotg-web",
   "version": "0.1.3",
   "description": "WebAssembly client library for Game of the Generals",
+  "homepage": "https://github.com/kanutocd/gotg/tree/main/crates/gotg-web/npm",
+  "author": {
+    "name": "Ken C. Demanawa",
+    "email": "kenneth.c.demanawa@gmail.com"
+  },
   "keywords": [
     "game-of-the-generals",
     "salpakan",
