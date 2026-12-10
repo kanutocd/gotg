@@ -21,9 +21,17 @@ jobs:
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
       - uses: actions/setup-python@v7
+        id: setup-python
         with:
           python-version: "3.x"
+      - name: Cache Zensical environment
+        id: zensical-cache
+        uses: actions/cache@v6
+        with:
+          path: .venv-zensical
+          key: zensical-${{ runner.os }}-${{ runner.arch }}-python-${{ steps.setup-python.outputs.python-version }}-${{ hashFiles('requirements-zensical.txt') }}
       - name: Install Zensical
+        if: steps.zensical-cache.outputs.cache-hit != 'true'
         run: |
           python3 -m venv .venv-zensical
           .venv-zensical/bin/python -m pip install --requirement requirements-zensical.txt
