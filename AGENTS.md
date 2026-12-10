@@ -1,24 +1,31 @@
 # AGENTS.md — Game of the Generals (Salpakan) in Rust
 
+For current crate boundaries, runtime flows, and cross-cutting architectural decisions, consult [`project-docs/architecture.md`](project-docs/architecture.md). This file contains the implementation and verification guardrails that apply when changing the system.
+
 ## 1. Project Overview
-Implement a deterministic, zero-trust multiplayer-ready engine and playable interface for the Filipino strategy board game **Game of the Generals** (*Salpakan*).
-- **Core Goal:** Separate pure game rules (`gotg-core`) from networking/arbiter state (`gotg-server`) and client rendering (`gotg-tui` or `gotg-web`), guaranteeing zero information leakage (fog-of-war) to clients.
+Implement a deterministic, zero-trust multiplayer-ready engine and reference clients for the Filipino strategy board game **Game of the Generals** (*Salpakan*).
+- **Core Goal:** Keep pure game rules in `gotg-core`, networking/arbiter state in `gotg-server`, and rendering in client applications such as `gotg-tui`, `gotg-desktop`, and `gotg-web`. Preserve the fog-of-war boundary for every current and future client.
 - **Language & Edition:** Rust 2021+ (stable).
 
 ---
 
 ## 2. Repository Architecture
-Organize the workspace into strict, single-responsibility crates:
+The workspace uses strict, single-responsibility crates. This tree reflects the current Rust crates; future client applications may add more crates without changing the core boundaries:
 
 ```text
 gotg/
 ├── Cargo.toml                  # Workspace manifest
-├── AGENTS.md                   # This engineering harness
+├── AGENTS.md
+├── project-docs/architecture.md
 └── crates/
-    ├── gotg-core/              # Pure domain types, board math, challenge arbiter, state machine (no I/O)
-    ├── gotg-protocol/          # Serde JSON/MessagePack wire types (ClientCommand, PlayerView, ServerEvent)
-    ├── gotg-server/            # Authoritative room manager, WebSocket/Axum transport, fog-of-war filtering
-    └── gotg-tui/               # Local hot-seat & network TUI client (ratatui + crossterm)
+    ├── gotg-core/              # Pure game rules, domain types, and player-view redaction
+    ├── gotg-protocol/          # Versioned JSON messages and player-facing wire types
+    ├── gotg-client/            # Shared setup, session, and client interaction behavior
+    ├── gotg-server/            # Authoritative rooms and WebSocket transport
+    ├── gotg-assets/            # Shared piece artwork and favicon
+    ├── gotg-tui/               # Terminal reference client
+    ├── gotg-desktop/           # Native desktop reference client
+    └── gotg-web/               # Rust/Wasm controller and browser reference client
 ```
 
 ---
@@ -86,6 +93,7 @@ When a piece moves onto an orthogonally adjacent square occupied by an enemy pie
 - `gotg-core` holds the complete `BoardState` (true `Piece` variants).
 - **Never serialize `BoardState` directly to clients.**
 - Always transform `BoardState` via `BoardState::to_player_view(viewer: Player) -> PlayerView`, where enemy pieces are mapped to `MaskedPiece::Hidden { id: PieceId }` (preserving an opaque ID for UI animations/tracking without leaking rank).
+- The hot-seat `ClientSession` may own a complete `BoardState` internally so it can apply authoritative local rules. Keep that state encapsulated: rendering code reads only the active player's `PlayerView`. Network clients receive only their server-generated `PlayerView`.
 
 ---
 
@@ -105,15 +113,11 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-### Implementation Order (Milestones)
-1. **Milestone 1 (`gotg-core`):** Implement types, setup validation with arbitrary valid home-zone layouts, first-player selection, orthogonal movement, full combat matrix, agreed-draw handling, and Flag back-rank victory logic (including immediate victory when no enemy can challenge). Write exhaustive unit tests for every combat pair and edge case.
-2. **Milestone 2 (`gotg-protocol`):** Define versioned JSON messages and `to_player_view` redaction tests proving enemy ranks cannot be inferred from serialized payloads.
-3. **Milestone 3 (`gotg-tui`):** Build a playable local 2-player hot-seat TUI with pass-the-screen masking between turns so rules can be playtested immediately.
-4. **Milestone 4 (`gotg-server`):** Add `axum` WebSocket multiplayer rooms, matchmaking codes, and reconnection tokens.
+### Cross-crate implementation guidance
 
-## 7. Approved Follow-up UI Milestones
-These milestones are approved for implementation after Milestone 4.
-
-5. **UI-neutral client layer:** Extract client-side interaction state from terminal rendering so multiple frontends can use the same setup, move, challenge-result, turn, and draw flows. Consume `PlayerView` and protocol messages; do not give clients direct access to `BoardState` or duplicate game rules in a UI crate.
-6. **Full terminal UI (`gotg-tui`):** Build the hot-seat and, where practical, network terminal interface with Ratatui and Crossterm. Support private deployments, first-player choice, board navigation, moves, draw offers, challenge outcomes, and pass-the-device masking. Keep rank visibility scoped to the active local player.
-7. **Desktop or browser frontend:** Choose the target before implementation. Use `egui` for a native desktop application, or a browser frontend built with WebAssembly and `wasm-bindgen`. Both options must use the shared client/protocol layer and preserve the same fog-of-war rules. Keep framework-specific code outside `gotg-core` and `gotg-protocol`.
+- Implement game rules and authoritative state transitions in `gotg-core`; keep transport and rendering frameworks out of that crate.
+- Use `gotg-protocol` for versioned client/server messages. It currently defines JSON wire types; do not assume support for other encodings unless they are implemented and documented.
+- Use `gotg-client` for shared setup/session behavior where it fits. A new client may consume `gotg-core` and `gotg-protocol` directly and implement its own presentation or client state.
+- Treat `gotg-tui`, `gotg-desktop`, and `gotg-web` as reference implementations, not as a fixed client set or a feature-parity requirement. New clients may be added, and each may evolve or become inactive independently.
+- Preserve the privacy boundary in every client: server/network-facing views are player-specific, and hot-seat rendering sees only the current player's `PlayerView` even though the encapsulated local session owns the full board.
+- Keep frontend-specific features and dependencies in the relevant application crate. Add behavior to shared crates only when it is genuinely domain-level or UI-neutral.
