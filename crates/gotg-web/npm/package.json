@@ -1,0 +1,36 @@
+{
+  "name": "@kanutocd/gotg-web",
+  "version": "0.1.1",
+  "description": "WebAssembly client library for Game of the Generals",
+  "keywords": [
+    "game-of-the-generals",
+    "salpakan",
+    "gotg",
+    "board-game",
+    "strategy-game",
+    "webassembly",
+    "wasm",
+    "rust"
+  ],
+  "type": "module",
+  "main": "./pkg/gotg_web.js",
+  "types": "./pkg/gotg_web.d.ts",
+  "exports": {
+    ".": {
+      "types": "./pkg/gotg_web.d.ts",
+      "default": "./pkg/gotg_web.js"
+    }
+  },
+  "files": [
+    "pkg"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kanutocd/gotg.git",
+    "directory": "crates/gotg-web"
+  },
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  }
+}

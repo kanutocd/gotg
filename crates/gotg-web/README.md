@@ -28,8 +28,23 @@ const state = JSON.parse(game.state_json());
 ```
 
 For the repository's complete static demo, use `./crates/gotg-web/build.sh` from
-the workspace root. In network mode the host JavaScript code owns WebSocket I/O:
+the workspace root. It also refreshes the generated files in `npm/pkg`, which
+are ignored by Git and included in the npm package. In network mode the host
+JavaScript code owns WebSocket I/O:
 send strings returned by `take_outgoing` and deliver server events through
 `receive_server`. The server remains authoritative.
+
+## Publish the JavaScript package
+
+The generated bindings and `.wasm` file are published together as
+[`@kanutocd/gotg-web`](https://www.npmjs.com/package/@kanutocd/gotg-web). Keep
+its `npm/package.json` version aligned with the Cargo workspace version before
+creating a `v<version>` tag. The `npm-release.yml` workflow builds the package
+and publishes it to npm using GitHub Actions Trusted Publishing.
+
+For the first npm release, publish the built package once with npm CLI
+authentication, then configure its Trusted Publisher on npmjs.com with GitHub
+owner `kanutocd`, repository `gotg`, and workflow filename `npm-release.yml`.
+Subsequent tagged releases use OIDC and need no long-lived npm token.
 
 See the generated [API documentation](https://docs.rs/gotg-web).

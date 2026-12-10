@@ -1,0 +1,86 @@
+name: Publish gotg-web to npm
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag to publish, for example v0.1.2"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: npm-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Build and publish WebAssembly package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check out tagged source
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
+
+      - name: Verify release tag and npm package versions
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          version="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "gotg-core") | .version')"
+          npm_version="$(node -p "require('./crates/gotg-web/npm/package.json').version")"
+          if [ "$RELEASE_TAG" != "v$version" ]; then
+            echo "Tag $RELEASE_TAG does not match workspace version v$version"
+            exit 1
+          fi
+          if [ "$npm_version" != "$version" ]; then
+            echo "npm package version $npm_version does not match workspace version $version"
+            exit 1
+          fi
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Cache wasm-bindgen CLI
+        id: wasm-bindgen-cache
+        uses: actions/cache@v6
+        with:
+          path: .cargo-tools/wasm-bindgen-cli
+          key: wasm-bindgen-cli-${{ runner.os }}-${{ runner.arch }}-0.2.130
+
+      - name: Install wasm-bindgen CLI
+        if: steps.wasm-bindgen-cache.outputs.cache-hit != 'true'
+        run: cargo install wasm-bindgen-cli --version 0.2.130 --locked --root .cargo-tools/wasm-bindgen-cli
+
+      - name: Add wasm-bindgen CLI to PATH
+        run: echo "$GITHUB_WORKSPACE/.cargo-tools/wasm-bindgen-cli/bin" >> "$GITHUB_PATH"
+
+      - name: Build WebAssembly bindings
+        run: ./crates/gotg-web/build.sh
+
+      - name: Set up Node.js and npm registry
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+
+      - name: Install npm CLI with Trusted Publishing support
+        run: npm install --global npm@11.5.1
+
+      - name: Publish package
+        working-directory: crates/gotg-web/npm
+        run: npm publish
