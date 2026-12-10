@@ -1689,6 +1689,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "gotg-assets"
+version = "0.1.0"
+
+[[package]]
 name = "gotg-client"
 version = "0.1.0"
 dependencies = [
@@ -1717,6 +1721,7 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "egui_extras",
+ "gotg-assets",
  "gotg-client",
  "gotg-protocol",
 ]

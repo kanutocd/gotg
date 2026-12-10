@@ -70,7 +70,7 @@ To see the browser demo alongside the documentation then in separate terminal:
 | `gotg-desktop`     | Native graphical client.                                                     |
 | `gotg-web`         | WebAssembly client and static browser interface.                             |
 | `gotg-server`      | Authoritative online rooms and WebSocket API.                                |
-| `assets/pieces`    | Shared piece illustrations and their license attribution.                    |
+| `crates/gotg-assets/assets/pieces` | Shared piece illustrations and their license attribution. |
 
 When contributing, keep game rules in `gotg-core`, preserve rank masking in
 client-facing views, and update tests and end-user docs when behavior changes.

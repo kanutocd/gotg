@@ -40,4 +40,4 @@ creating and joining online rooms still requires a separately hosted
 [Online play and operations](operations.md).
 
 Piece illustrations are by Mliu92 under CC BY-SA 4.0. Read the project's
-[artwork attribution and license](https://github.com/kanutocd/gotg/blob/main/assets/pieces/ATTRIBUTION.md).
+[artwork attribution and license](https://github.com/kanutocd/gotg/blob/main/crates/gotg-assets/assets/pieces/ATTRIBUTION.md).

@@ -48,6 +48,7 @@ jobs:
         run: |
           set -e
           cargo publish --locked -p gotg-core
+          cargo publish --locked -p gotg-assets
           cargo publish --locked -p gotg-protocol
           cargo publish --locked -p gotg-client
           cargo publish --locked -p gotg-server

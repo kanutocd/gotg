@@ -22,7 +22,7 @@ Run the native egui client with:
 cargo run -p gotg-desktop
 ```
 
-Build the WebAssembly browser client with `crates/gotg-web/build.sh`, then serve `crates/gotg-web/web` over HTTP. The page uses `wasm-bindgen` output from `web/pkg` and its local `web/assets/pieces` artwork. See `assets/pieces/ATTRIBUTION.md` for the artwork authorship and CC BY-SA 4.0 terms; application code is MIT licensed.
+Build the WebAssembly browser client with `crates/gotg-web/build.sh`, then serve `crates/gotg-web/web` over HTTP. The page uses `wasm-bindgen` output from `web/pkg` and its local `web/assets/pieces` artwork. See `crates/gotg-assets/assets/pieces/ATTRIBUTION.md` for the artwork authorship and CC BY-SA 4.0 terms; application code is MIT licensed.
 
 ## Run the multiplayer server
 
