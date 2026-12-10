@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 description = "Authoritative multiplayer server for Game of the Generals."
 repository.workspace = true
+readme = "README.md"
 
 [dependencies]
 gotg-core.workspace = true

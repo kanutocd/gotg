@@ -5,3 +5,4 @@ edition.workspace = true
 license.workspace = true
 description = "Shared piece artwork assets for Game of the Generals clients."
 repository.workspace = true
+readme = "README.md"

@@ -1,0 +1,41 @@
+# gotg-protocol
+
+`gotg-protocol` defines the versioned JSON messages exchanged by GotG clients
+and the authoritative room server. It re-exports the player-view types used in
+server events.
+
+## Add the dependency
+
+```toml
+[dependencies]
+gotg-protocol = "0.1"
+serde_json = "1"
+```
+
+## Encode and decode commands
+
+```rust
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+use gotg_protocol::{ClientCommand, ClientMessage, Position, PROTOCOL_VERSION};
+
+let message = ClientMessage {
+    version: PROTOCOL_VERSION,
+    command: ClientCommand::Move {
+        from: Position { row: 2, col: 3 },
+        to: Position { row: 3, col: 3 },
+    },
+};
+let json = serde_json::to_string(&message)?;
+let decoded = ClientMessage::decode(&json)?;
+assert_eq!(decoded.version, PROTOCOL_VERSION);
+Ok(())
+}
+```
+
+Messages carry a top-level protocol version. `ClientMessage::decode` rejects
+unsupported versions and invalid JSON; servers should validate every command
+against authoritative game state. A `ServerEvent::View` contains only the
+receiving player's redacted view. Challenge events report outcomes and removed
+piece IDs, not hidden ranks.
+
+See the generated [API documentation](https://docs.rs/gotg-protocol).
