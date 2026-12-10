@@ -1,10 +1,11 @@
 [package]
-name = "gotg-protocol"
+name              = "gotg-protocol"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
-gotg-core.workspace = true
-serde.workspace = true
+gotg-core.workspace  = true
+serde.workspace      = true
 serde_json.workspace = true
-thiserror.workspace = true
+thiserror.workspace  = true
