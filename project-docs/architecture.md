@@ -1,6 +1,12 @@
 # GotG Software Architecture
 
+**Implementation baseline: MVP 1** (project-stage label, not a release version)
+
+MVP 1 is the completed scope of the project's original implementation milestones: the core rules and setup validation, versioned protocol and player-view redaction, hot-seat/network TUI, authoritative room server, shared client layer, and native desktop and browser reference clients. The label records the breadth of the current implementation; it does not promise equal feature maturity across clients or imply product completeness.
+
 This document describes the current architecture of the Game of the Generals (Salpakan) project. It follows the twelve-section arc42 structure, adapted to the size and needs of this workspace.
+
+This baseline describes implemented code. Future feature sketches and plans should be marked **Proposed** and kept distinct from statements about current behavior. Update the baseline label when the project adopts a new implementation milestone.
 
 For engineering workflow and mandatory implementation guardrails, see [`AGENTS.md`](../AGENTS.md). The product scope is summarized in [`PRODUCT.md`](../PRODUCT.md).
 
