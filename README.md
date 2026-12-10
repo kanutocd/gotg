@@ -1,5 +1,22 @@
 # Game of the Generals
 
+[![CI](https://github.com/kanutocd/gotg/actions/workflows/ci.yml/badge.svg)](https://github.com/kanutocd/gotg/actions/workflows/ci.yml)
+[![Documentation](https://github.com/kanutocd/gotg/actions/workflows/docs.yml/badge.svg)](https://github.com/kanutocd/gotg/actions/workflows/docs.yml)
+[![Latest tag](https://img.shields.io/github/v/tag/kanutocd/gotg)](https://github.com/kanutocd/gotg/tags)
+[![License](https://img.shields.io/github/license/kanutocd/gotg)](LICENSE.txt)
+
+[![gotg-core](https://img.shields.io/crates/v/gotg-core)](https://crates.io/crates/gotg-core)
+[![gotg-assets](https://img.shields.io/crates/v/gotg-assets)](https://crates.io/crates/gotg-assets)
+[![gotg-protocol](https://img.shields.io/crates/v/gotg-protocol)](https://crates.io/crates/gotg-protocol)
+[![gotg-client](https://img.shields.io/crates/v/gotg-client)](https://crates.io/crates/gotg-client)
+[![gotg-server](https://img.shields.io/crates/v/gotg-server)](https://crates.io/crates/gotg-server)
+[![gotg-tui](https://img.shields.io/crates/v/gotg-tui)](https://crates.io/crates/gotg-tui)
+[![gotg-desktop](https://img.shields.io/crates/v/gotg-desktop)](https://crates.io/crates/gotg-desktop)
+[![gotg-web](https://img.shields.io/crates/v/gotg-web)](https://crates.io/crates/gotg-web)
+
+[![npm version](https://img.shields.io/npm/v/%40kanutocd/gotg-web)](https://www.npmjs.com/package/@kanutocd/gotg-web)
+[![npm downloads](https://img.shields.io/npm/dm/%40kanutocd/gotg-web)](https://www.npmjs.com/package/@kanutocd/gotg-web)
+
 Rust workspace for the Salpakan rules engine, versioned protocol, hot-seat TUI, and authoritative server.
 
 ## Run locally
