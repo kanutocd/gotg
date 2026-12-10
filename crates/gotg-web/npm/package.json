@@ -1,6 +1,6 @@
 {
   "name": "@kanutocd/gotg-web",
-  "version": "0.1.1",
+  "version": "0.1.3",
   "description": "WebAssembly client library for Game of the Generals",
   "keywords": [
     "game-of-the-generals",
