@@ -79,7 +79,7 @@ jobs:
           package-manager-cache: false
 
       - name: Install npm CLI with Trusted Publishing support
-        run: npm install --global npm@11.5.1
+        run: npm install --global npm@11.15.0
 
       - name: Stage package for publication
         working-directory: crates/gotg-web/npm
