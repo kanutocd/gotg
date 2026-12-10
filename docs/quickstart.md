@@ -29,13 +29,16 @@ cargo run -p gotg-tui
 
 Choose who moves first with the left and right arrow keys, then press `Enter`.
 Use the arrows to move around your home rows and `Enter` to place each piece.
-Press `r` to randomize the remaining deployment. After both players deploy,
-pass the device at the handoff prompt so each player sees only their own ranks.
+You can also click a home square to place a piece and use the scroll wheel to
+move the cursor. Press `r` to randomize the remaining deployment. After both
+players deploy, pass the device at the handoff prompt so each player sees only
+their own ranks.
 
 During play, use the arrows to select a board square. Press `Enter` on one of
 your pieces, move to an adjacent destination, then press `Enter` again. Press
 `d` to offer a draw; respond to an opponent's offer with `y` to accept or `n`
-to decline. Press `q` or `Esc` to quit.
+to decline. You can click a piece and then a destination instead; the scroll
+wheel moves the cursor. Press `q` or `Esc` to quit.
 
 ## Play in the desktop client
 

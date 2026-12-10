@@ -1,4 +1,7 @@
-use crossterm::event::{self, Event, KeyCode, KeyEventKind};
+use crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, MouseButton,
+    MouseEvent, MouseEventKind,
+};
 use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
@@ -13,7 +16,7 @@ use gotg_protocol::{
     Position, ViewGameState, PROTOCOL_VERSION,
 };
 use ratatui::backend::CrosstermBackend;
-use ratatui::layout::{Constraint, Direction, Layout};
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
@@ -52,7 +55,7 @@ impl App {
             session: None,
             cursor: Position { row: 1, col: 4 },
             selected: None,
-            notice: "Choose who moves first with ←/→, then press Enter.".into(),
+            notice: "Choose who moves first with ←/→ or scroll, then press Enter.".into(),
             network: None,
             network_player: None,
             room_code: None,
@@ -82,7 +85,7 @@ impl App {
                     self.screen = Screen::Deploy(Player::White);
                     self.cursor = home_start(Player::White);
                     self.notice =
-                        "Place with Enter, or press r to randomize the remaining deployment."
+                        "Click a home square to place, or use arrows and Enter. Press r to randomize."
                             .into();
                 }
                 _ => {}
@@ -118,12 +121,46 @@ impl App {
                         }
                     } else {
                         self.screen = Screen::Playing;
-                        self.notice = "Your turn. Select a piece with Enter.".into();
+                        self.notice = "Your turn. Click a piece or select it with Enter.".into();
                     }
                 }
             }
             Screen::Playing => self.handle_play(key),
             Screen::Finished => return false,
+        }
+        true
+    }
+
+    fn handle_mouse(&mut self, mouse: MouseEvent, area: Rect) -> bool {
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                if matches!(self.screen, Screen::Deploy(_) | Screen::Playing) {
+                    let board = board_and_sidebar_areas(main_area(area))[0];
+                    if let Some(position) = board_position(board, mouse.column, mouse.row) {
+                        self.cursor = position;
+                        return self.handle(KeyCode::Enter);
+                    }
+                }
+            }
+            MouseEventKind::ScrollUp => {
+                let key = if self.screen == Screen::FirstTurn {
+                    KeyCode::Left
+                } else {
+                    KeyCode::Up
+                };
+                return self.handle(key);
+            }
+            MouseEventKind::ScrollDown => {
+                let key = if self.screen == Screen::FirstTurn {
+                    KeyCode::Right
+                } else {
+                    KeyCode::Down
+                };
+                return self.handle(key);
+            }
+            MouseEventKind::ScrollLeft => return self.handle(KeyCode::Left),
+            MouseEventKind::ScrollRight => return self.handle(KeyCode::Right),
+            _ => {}
         }
         true
     }
@@ -275,7 +312,8 @@ impl App {
                     .any(|p| p.owner == turn && p.position == self.cursor)
                 {
                     self.selected = Some(self.cursor);
-                    self.notice = "Choose an adjacent destination and press Enter.".into();
+                    self.notice =
+                        "Click an adjacent destination or move there and press Enter.".into();
                 } else {
                     self.notice = "Select one of your visible pieces first.".into();
                 }
@@ -327,14 +365,21 @@ fn main() -> io::Result<()> {
     let config = ClientConfig::from_env_and_args().map_err(io::Error::other)?;
     enable_raw_mode()?;
     let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen)?;
+    execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
     let result = run(&mut terminal, config);
-    disable_raw_mode()?;
-    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
-    terminal.show_cursor()?;
-    result
+    let mouse_cleanup = execute!(
+        terminal.backend_mut(),
+        DisableMouseCapture,
+        LeaveAlternateScreen
+    );
+    let raw_mode_cleanup = disable_raw_mode();
+    let cursor_cleanup = terminal.show_cursor();
+    result?;
+    mouse_cleanup?;
+    raw_mode_cleanup?;
+    cursor_cleanup
 }
 
 fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>, config: ClientConfig) -> io::Result<()> {
@@ -350,24 +395,26 @@ fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>, config: ClientConfig) 
         app.poll_network();
         terminal.draw(|frame| draw(frame, &app))?;
         if event::poll(Duration::from_millis(50))? {
-            if let Event::Key(key) = event::read()? {
-                if key.kind == KeyEventKind::Press && !app.handle(key.code) {
-                    return Ok(());
+            match event::read()? {
+                Event::Key(key) if key.kind == KeyEventKind::Press => {
+                    if !app.handle(key.code) {
+                        return Ok(());
+                    }
                 }
+                Event::Mouse(mouse) => {
+                    let (width, height) = crossterm::terminal::size()?;
+                    if !app.handle_mouse(mouse, Rect::new(0, 0, width, height)) {
+                        return Ok(());
+                    }
+                }
+                _ => {}
             }
         }
     }
 }
 
 fn draw(frame: &mut Frame<'_>, app: &App) {
-    let areas = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(3),
-            Constraint::Min(8),
-            Constraint::Length(3),
-        ])
-        .split(frame.area());
+    let areas = screen_areas(frame.area());
     frame.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled(
@@ -403,7 +450,7 @@ fn draw(frame: &mut Frame<'_>, app: &App) {
     }
     frame.render_widget(
         Paragraph::new(format!(
-            "{}   ·   ←↑↓→ move   Enter select/place   q quit",
+            "{}   ·   click board select/place/move   wheel moves cursor   arrows/Enter   q quit",
             app.notice
         ))
         .block(Block::default().borders(Borders::TOP))
@@ -423,10 +470,7 @@ fn draw_choice(frame: &mut Frame<'_>, app: &App, area: ratatui::layout::Rect) {
 }
 
 fn draw_deployment(frame: &mut Frame<'_>, app: &App, player: Player, area: ratatui::layout::Rect) {
-    let split = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(72), Constraint::Percentage(28)])
-        .split(area);
+    let split = board_and_sidebar_areas(area);
     let army = &app.setup.deployments[player_index(player)];
     let board = board_lines(None, &app.cursor, None, army);
     frame.render_widget(
@@ -446,7 +490,7 @@ fn draw_deployment(frame: &mut Frame<'_>, app: &App, player: Player, area: ratat
         .as_deref()
         .map(|code| format!("\n\nRoom code: {code}"))
         .unwrap_or_default();
-    let info = format!("{next}\n\nPlaced: {}/21\n\nEmpty squares: {}{room}\n\nUse arrows to choose a home square. Enter places the next piece.", army.len(), 21usize.saturating_sub(army.len()));
+    let info = format!("{next}\n\nPlaced: {}/21\n\nEmpty squares: {}{room}\n\nClick a home square or use arrows + Enter to place.", army.len(), 21usize.saturating_sub(army.len()));
     frame.render_widget(
         Paragraph::new(info)
             .block(Block::default().title("Deployment").borders(Borders::ALL))
@@ -470,10 +514,7 @@ fn draw_handoff(frame: &mut Frame<'_>, player: Player, notice: &str, area: ratat
 }
 
 fn draw_game(frame: &mut Frame<'_>, app: &App, area: ratatui::layout::Rect) {
-    let split = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(72), Constraint::Percentage(28)])
-        .split(area);
+    let split = board_and_sidebar_areas(area);
     let Some(view) = app.session.as_ref().and_then(ClientSession::view) else {
         return;
     };
@@ -529,12 +570,12 @@ fn board_lines(
     selected: Option<Position>,
     pieces: &[DeploymentPiece],
 ) -> Vec<Line<'static>> {
-    let mut lines = vec![Line::from(
-        "       A    B    C    D    E    F    G    H    I",
-    )];
+    let mut header = vec![Span::raw("      ")];
+    header.extend((b'A'..=b'I').map(|file| Span::raw(format!("{:^5}", file as char))));
+    let mut lines = vec![Line::from(header)];
     for row in (0..8).rev() {
         let mut spans = vec![Span::styled(
-            format!("   {row}  "),
+            format!("{row:^6}"),
             Style::default().fg(Color::Yellow),
         )];
         for col in 0..9 {
@@ -561,7 +602,7 @@ fn board_lines(
                 Color::Rgb(44, 42, 38)
             };
             spans.push(Span::styled(
-                format!("{text} "),
+                format!("{text:^5}"),
                 Style::default()
                     .fg(color)
                     .bg(bg)
@@ -574,10 +615,53 @@ fn board_lines(
         }
         lines.push(Line::from(spans));
     }
-    lines.push(Line::from(
-        "       A    B    C    D    E    F    G    H    I",
-    ));
+    let mut footer = vec![Span::raw("      ")];
+    footer.extend((b'A'..=b'I').map(|file| Span::raw(format!("{:^5}", file as char))));
+    lines.push(Line::from(footer));
     lines
+}
+
+fn screen_areas(area: Rect) -> [Rect; 3] {
+    let areas = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(3),
+            Constraint::Min(8),
+            Constraint::Length(3),
+        ])
+        .split(area);
+    [areas[0], areas[1], areas[2]]
+}
+
+fn main_area(area: Rect) -> Rect {
+    screen_areas(area)[1]
+}
+
+fn board_and_sidebar_areas(area: Rect) -> [Rect; 2] {
+    let areas = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(72), Constraint::Percentage(28)])
+        .split(area);
+    [areas[0], areas[1]]
+}
+
+fn board_position(area: Rect, column: u16, row: u16) -> Option<Position> {
+    const LABEL_WIDTH: u16 = 6;
+    const CELL_WIDTH: u16 = 5;
+    const BOARD_COLUMNS: u16 = 9;
+
+    if area.width < LABEL_WIDTH + CELL_WIDTH * BOARD_COLUMNS + 2 {
+        return None;
+    }
+    let board_column = column.checked_sub(area.x + 1 + LABEL_WIDTH)?;
+    let board_row = row.checked_sub(area.y + 2)?;
+    if board_column >= CELL_WIDTH * BOARD_COLUMNS || board_row >= 8 {
+        return None;
+    }
+    Some(Position {
+        row: (7 - board_row) as u8,
+        col: (board_column / CELL_WIDTH) as u8,
+    })
 }
 
 fn piece_abbreviation(view: Option<&PlayerView>, position: Position, piece: Piece) -> String {
@@ -649,6 +733,82 @@ mod tests {
                 },
             })
             .collect()
+    }
+
+    fn mouse(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
+        MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn board_mouse_coordinates_map_to_fixed_cells() {
+        let area = Rect::new(10, 4, 53, 12);
+        assert_eq!(
+            board_position(area, 17, 6),
+            Some(Position { row: 7, col: 0 })
+        );
+        assert_eq!(
+            board_position(area, 61, 13),
+            Some(Position { row: 0, col: 8 })
+        );
+        assert_eq!(board_position(area, 16, 6), None);
+        assert_eq!(board_position(area, 17, 5), None);
+        assert_eq!(board_position(Rect::new(0, 0, 52, 12), 7, 2), None);
+    }
+
+    #[test]
+    fn mouse_click_places_a_deployment_piece_and_wheel_moves_cursor() {
+        let mut app = App::new();
+        app.screen = Screen::Deploy(Player::White);
+        let area = Rect::new(0, 0, 100, 40);
+        let board = board_and_sidebar_areas(main_area(area))[0];
+        let column = board.x + 7;
+        let row = board.y + 9;
+
+        app.handle_mouse(
+            mouse(MouseEventKind::Down(MouseButton::Left), column, row),
+            area,
+        );
+
+        assert_eq!(app.setup.deployments[0].len(), 1);
+        assert_eq!(
+            app.setup.deployments[0][0].position,
+            Position { row: 0, col: 0 }
+        );
+
+        app.handle_mouse(mouse(MouseEventKind::ScrollUp, 0, 0), area);
+        assert_eq!(app.cursor, Position { row: 1, col: 0 });
+    }
+
+    #[test]
+    fn mouse_click_selects_and_moves_a_piece() {
+        let mut app = App::new();
+        app.session = Some(
+            ClientSession::hot_seat(
+                deployment(Player::White),
+                deployment(Player::Black),
+                Player::White,
+            )
+            .expect("valid test deployments"),
+        );
+        app.screen = Screen::Playing;
+
+        let area = Rect::new(0, 0, 100, 40);
+        let board = board_and_sidebar_areas(main_area(area))[0];
+        let click = |position: Position| {
+            let column = board.x + 7 + u16::from(position.col) * 5 + 2;
+            let row = board.y + 2 + u16::from(7 - position.row);
+            mouse(MouseEventKind::Down(MouseButton::Left), column, row)
+        };
+
+        app.handle_mouse(click(Position { row: 1, col: 6 }), area);
+        assert_eq!(app.selected, Some(Position { row: 1, col: 6 }));
+        app.handle_mouse(click(Position { row: 1, col: 7 }), area);
+        assert_eq!(app.screen, Screen::Handoff(Player::Black, false));
     }
 
     #[test]
