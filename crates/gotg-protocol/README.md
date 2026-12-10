@@ -4,6 +4,8 @@
 and the authoritative room server. It re-exports the player-view types used in
 server events.
 
+Published crate: [gotg-protocol on crates.io](https://crates.io/crates/gotg-protocol).
+
 ## Add the dependency
 
 ```toml

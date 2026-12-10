@@ -3,6 +3,9 @@
 WebAssembly client library for Game of the Generals (GotG). The package
 contains the generated JavaScript bindings and WebAssembly module.
 
+Package home: [@kanutocd/gotg-web on npm](https://www.npmjs.com/package/@kanutocd/gotg-web).
+Rust API crate: [gotg-web on crates.io](https://crates.io/crates/gotg-web).
+
 ```js
 import init, { WebGame } from "@kanutocd/gotg-web";
 

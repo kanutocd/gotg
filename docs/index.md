@@ -15,6 +15,23 @@ covers the board while the players pass the device so each player can see only
 their own ranks. In an online match, the server performs the referee role and
 sends each player a view with opposing ranks hidden.
 
+## Published packages
+
+The Rust crates are available on crates.io. The browser controller is also
+published on npm with its generated JavaScript bindings and Wasm binary.
+
+| Package | Registry page | Purpose |
+| --- | --- | --- |
+| [`gotg-core`](https://crates.io/crates/gotg-core) | crates.io | Game rules, state, and transitions |
+| [`gotg-assets`](https://crates.io/crates/gotg-assets) | crates.io | Shared piece artwork and favicon |
+| [`gotg-protocol`](https://crates.io/crates/gotg-protocol) | crates.io | Versioned messages and player views |
+| [`gotg-client`](https://crates.io/crates/gotg-client) | crates.io | Shared setup and client session APIs |
+| [`gotg-server`](https://crates.io/crates/gotg-server) | crates.io | Authoritative multiplayer server |
+| [`gotg-tui`](https://crates.io/crates/gotg-tui) | crates.io | Terminal client |
+| [`gotg-desktop`](https://crates.io/crates/gotg-desktop) | crates.io | Native desktop client |
+| [`gotg-web`](https://crates.io/crates/gotg-web) | crates.io | Rust/Wasm library API |
+| [`@kanutocd/gotg-web`](https://www.npmjs.com/package/@kanutocd/gotg-web) | npm | JavaScript bindings and Wasm browser package |
+
 ## Choose how to play
 
 - [Quick start](quickstart.md) — build and run a client from the source checkout.

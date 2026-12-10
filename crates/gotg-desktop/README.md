@@ -3,6 +3,8 @@
 `gotg-desktop` is the native egui client for Game of the Generals. It supports
 local hot-seat matches and network rooms hosted by `gotg-server`.
 
+Published crate: [gotg-desktop on crates.io](https://crates.io/crates/gotg-desktop).
+
 ## Run from the workspace
 
 ```sh

@@ -4,6 +4,8 @@
 Generals. It contains the board model, deployment validation, challenge
 resolution, turn lifecycle, draw agreement, and Flag victory rules.
 
+Published crate: [gotg-core on crates.io](https://crates.io/crates/gotg-core).
+
 ## Add the dependency
 
 ```toml

@@ -7,6 +7,11 @@ description: Install Rust and start a local Game of the Generals match.
 
 The clients are built from this source repository with Rust. You can play a
 local two-player hot-seat match in the terminal, desktop window, or browser.
+The clients are published as [`gotg-tui`](https://crates.io/crates/gotg-tui),
+[`gotg-desktop`](https://crates.io/crates/gotg-desktop), and
+[`gotg-web`](https://crates.io/crates/gotg-web) crates. The browser controller
+is also available as
+[`@kanutocd/gotg-web` on npm](https://www.npmjs.com/package/@kanutocd/gotg-web).
 
 ## Requirements
 

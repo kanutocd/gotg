@@ -3,6 +3,8 @@
 `gotg-tui` is the Ratatui terminal client for Game of the Generals. It supports
 local two-player hot-seat play and network rooms hosted by `gotg-server`.
 
+Published crate: [gotg-tui on crates.io](https://crates.io/crates/gotg-tui).
+
 ## Run from the workspace
 
 ```sh

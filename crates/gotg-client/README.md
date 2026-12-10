@@ -4,6 +4,8 @@
 configuration, and session state shared by the GotG terminal, desktop, and
 browser clients.
 
+Published crate: [gotg-client on crates.io](https://crates.io/crates/gotg-client).
+
 ## Add the dependency
 
 ```toml

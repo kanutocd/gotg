@@ -61,15 +61,17 @@ To see the browser demo alongside the documentation then in separate terminal:
 
 ## Project layout
 
-| Crate or directory | Purpose                                                                      |
-|--------------------|------------------------------------------------------------------------------|
-| `gotg-core`        | Board state, deployment validation, movement, challenges, and victory rules. |
-| `gotg-protocol`    | Versioned messages and player-view data types.                               |
-| `gotg-client`      | Shared setup, client state, and native network transport.                    |
-| `gotg-tui`         | Terminal hot-seat and network client.                                        |
-| `gotg-desktop`     | Native graphical client.                                                     |
-| `gotg-web`         | WebAssembly client and static browser interface.                             |
-| `gotg-server`      | Authoritative online rooms and WebSocket API.                                |
+| Crate or directory | Purpose |
+| --- | --- |
+| [`gotg-core`](https://crates.io/crates/gotg-core) | Board state, deployment validation, movement, challenges, and victory rules. |
+| [`gotg-assets`](https://crates.io/crates/gotg-assets) | Shared piece illustrations and favicon assets. |
+| [`gotg-protocol`](https://crates.io/crates/gotg-protocol) | Versioned messages and player-view data types. |
+| [`gotg-client`](https://crates.io/crates/gotg-client) | Shared setup, client state, and native network transport. |
+| [`gotg-tui`](https://crates.io/crates/gotg-tui) | Terminal hot-seat and network client. |
+| [`gotg-desktop`](https://crates.io/crates/gotg-desktop) | Native graphical client. |
+| [`gotg-web`](https://crates.io/crates/gotg-web) | WebAssembly client and static browser interface. |
+| [`@kanutocd/gotg-web`](https://www.npmjs.com/package/@kanutocd/gotg-web) | Generated JavaScript bindings and Wasm package. |
+| `gotg-server` | Authoritative online rooms and WebSocket API ([crates.io](https://crates.io/crates/gotg-server)). |
 | `crates/gotg-assets/assets/pieces` | Shared piece illustrations and their license attribution. |
 
 When contributing, keep game rules in `gotg-core`, preserve rank masking in

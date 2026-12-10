@@ -4,6 +4,10 @@
 client. Its `WebGame` type is exported to JavaScript with `wasm-bindgen` and
 supports local hot-seat play plus server-hosted sessions.
 
+Published Rust crate: [gotg-web on crates.io](https://crates.io/crates/gotg-web).
+Published JavaScript/Wasm package:
+[`@kanutocd/gotg-web` on npm](https://www.npmjs.com/package/@kanutocd/gotg-web).
+
 ## Build the WebAssembly module
 
 Install the `wasm32-unknown-unknown` Rust target and `wasm-bindgen-cli` matching

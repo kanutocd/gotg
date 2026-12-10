@@ -11,6 +11,8 @@ files A–I. White deploys at rows 0–2; Black deploys at rows 5–7. Rows 3–
 begin empty.
 
 For background on the game, see [Game of the Generals on Wikipedia](https://en.wikipedia.org/wiki/Game_of_the_Generals "Opens in another tab"){:target="_blank" rel="noopener"}.
+The reusable rules engine is published as
+[`gotg-core` on crates.io](https://crates.io/crates/gotg-core).
 
 ## Deploy your army
 

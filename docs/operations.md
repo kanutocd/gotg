@@ -9,6 +9,12 @@ The optional `gotg-server` hosts two-player rooms and acts as the game referee.
 It validates deployments and moves, resolves challenges, and sends each player
 a view that hides the opponent's ranks. Rooms and reconnect state are stored in
 memory; restarting the server ends active matches.
+Installable server and client crates include
+[`gotg-server`](https://crates.io/crates/gotg-server),
+[`gotg-tui`](https://crates.io/crates/gotg-tui), and
+[`gotg-desktop`](https://crates.io/crates/gotg-desktop). The browser client is
+published as [`gotg-web`](https://crates.io/crates/gotg-web) and
+[`@kanutocd/gotg-web` on npm](https://www.npmjs.com/package/@kanutocd/gotg-web).
 
 ## Start the server
 

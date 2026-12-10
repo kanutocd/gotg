@@ -4,6 +4,8 @@
 It validates deployments and actions through `gotg-core`, resolves challenges,
 and sends each player a rank-redacted view.
 
+Published crate: [gotg-server on crates.io](https://crates.io/crates/gotg-server).
+
 ## Run from the workspace
 
 ```sh

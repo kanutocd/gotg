@@ -4,6 +4,8 @@
 include those assets in their own published builds without relying on files
 outside a crate archive.
 
+Published crate: [gotg-assets on crates.io](https://crates.io/crates/gotg-assets).
+
 ## Add the dependency
 
 ```toml
