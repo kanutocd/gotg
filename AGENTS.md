@@ -121,3 +121,11 @@ cargo test --workspace
 - Treat `gotg-tui`, `gotg-desktop`, and `gotg-web` as reference implementations, not as a fixed client set or a feature-parity requirement. New clients may be added, and each may evolve or become inactive independently.
 - Preserve the privacy boundary in every client: server/network-facing views are player-specific, and hot-seat rendering sees only the current player's `PlayerView` even though the encapsulated local session owns the full board.
 - Keep frontend-specific features and dependencies in the relevant application crate. Add behavior to shared crates only when it is genuinely domain-level or UI-neutral.
+
+### Implementation plan documents
+
+- Create feature implementation plans in `project-docs/` from [`implementation-plan-template.md`](project-docs/implementation-plan-template.md).
+- Label plans with a clear status and target milestone. A proposed plan is not evidence that a feature exists or a release commitment.
+- Describe the current codebase baseline separately from proposed behavior, and reference [`architecture.md`](project-docs/architecture.md) for reusable system boundaries and constraints instead of copying them into every plan.
+- Keep architecture documentation focused on current, implemented system structure; do not add links from it to individual, changeable feature plans.
+- After implementation, verify behavior before marking a proposal implemented. Update the architecture only when the delivered work changes durable boundaries or decisions.

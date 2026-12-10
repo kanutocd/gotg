@@ -1,6 +1,10 @@
 # GotG Engine Feature Recommendations
 
-## Existing engine capabilities
+> **PROPOSED — OUTSIDE MVP 1**
+>
+> The existing-capabilities section describes the current engine. The recommendations below are future possibilities, not implemented features or release commitments.
+
+## Current engine capabilities (MVP 1)
 
 The `gotg-core` engine already implements the following:
 
@@ -12,7 +16,7 @@ The `gotg-core` engine already implements the following:
 
 The `gotg-client` crate already provides random deployment and player-view destination guidance. These are client-side helpers; the engine remains authoritative when validating moves.
 
-## Recommended additions
+## Proposed feature recommendations
 
 Prioritize these features for the engine and its surrounding crates:
 
@@ -23,3 +27,11 @@ Prioritize these features for the engine and its surrounding crates:
 5. **Seeded deployment randomization** — If reproducible layouts are useful for tests or saved games, let the existing `gotg-client` random deployment helper accept an explicit RNG or seed. Keep this out of `gotg-core`, whose game rules remain deterministic.
 
 The recommended first three additions are replay history, save/resume, and resignation. Treat alternate rules and clock-based endings as optional future extensions so classic play does not acquire rules implicitly.
+
+## Deferred candidates for a future recommendations revision
+
+These topics are excluded from the current implementation plan, not rejected as future work or declared outside the engine's responsibilities. Revisit them in a future feature-recommendations revision, deciding the appropriate system layer and scope before prioritizing them:
+
+- **Additional game rules:** repetition draws, stalemate outcomes, move limits, and clocks. Rule changes may belong in `gotg-core`; clocks may also require protocol, server, and client behavior.
+- **AI and product infrastructure:** AI search, frontend redesign, database selection, deployment infrastructure, and durable multiplayer room recovery. These span engine integration, client applications, and server operations.
+- **Undoing accepted multiplayer actions:** define authority, history, and synchronization behavior across the server and clients before considering this for network play. Local analysis undo can be evaluated separately.
