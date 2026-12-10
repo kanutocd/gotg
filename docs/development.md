@@ -66,7 +66,7 @@ To see the browser demo alongside the documentation then in separate terminal:
 | `gotg-core`        | Board state, deployment validation, movement, challenges, and victory rules. |
 | `gotg-protocol`    | Versioned messages and player-view data types.                               |
 | `gotg-client`      | Shared setup, client state, and native network transport.                    |
-| `gotg-cli`         | Terminal hot-seat and network client.                                        |
+| `gotg-tui`         | Terminal hot-seat and network client.                                        |
 | `gotg-desktop`     | Native graphical client.                                                     |
 | `gotg-web`         | WebAssembly client and static browser interface.                             |
 | `gotg-server`      | Authoritative online rooms and WebSocket API.                                |

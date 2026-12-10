@@ -1689,17 +1689,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "gotg-cli"
-version = "0.1.0"
-dependencies = [
- "crossterm",
- "gotg-client",
- "gotg-core",
- "gotg-protocol",
- "ratatui",
-]
-
-[[package]]
 name = "gotg-client"
 version = "0.1.0"
 dependencies = [
@@ -1757,6 +1746,17 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-tungstenite",
+]
+
+[[package]]
+name = "gotg-tui"
+version = "0.1.0"
+dependencies = [
+ "crossterm",
+ "gotg-client",
+ "gotg-core",
+ "gotg-protocol",
+ "ratatui",
 ]
 
 [[package]]

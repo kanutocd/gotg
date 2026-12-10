@@ -1,16 +1,16 @@
 # Game of the Generals
 
-Rust workspace for the Salpakan rules engine, versioned protocol, hot-seat CLI, and authoritative server.
+Rust workspace for the Salpakan rules engine, versioned protocol, hot-seat TUI, and authoritative server.
 
 ## Run locally
 
 ```sh
-cargo run -p gotg-cli
+cargo run -p gotg-tui
 ```
 
 The Ratatui hot-seat interface asks who moves first, then gives each player a private 21-piece deployment screen. During play, use the arrow keys to move the cursor, `Enter` to select a piece and destination, and `d` to offer a draw (`y`/`n` to respond). A private handoff screen appears between turns; press `Enter` when the next player is ready. Press `q` or `Esc` to leave.
 
-The CLI can also play through `gotg-server`. Start the server, then run `cargo run -p gotg-cli`. By default, press `n` to create a room or set `GOTG_ROOM_CODE` and press `j` to join. For scripted startup, use `--mode create|join|interactive` or `GOTG_MODE=create|join|interactive`; interactive remains the default. Join mode requires a room code. CLI arguments override environment settings: `--server URL`, `--room CODE`, and `--first-player white|black`. The matching environment variables are `GOTG_SERVER`, `GOTG_ROOM_CODE`, and `GOTG_FIRST_PLAYER`. The CLI displays the room code for the other player; deployments and moves are sent through the server's versioned WebSocket protocol.
+The TUI can also play through `gotg-server`. Start the server, then run `cargo run -p gotg-tui`. By default, press `n` to create a room or set `GOTG_ROOM_CODE` and press `j` to join. For scripted startup, use `--mode create|join|interactive` or `GOTG_MODE=create|join|interactive`; interactive remains the default. Join mode requires a room code. Command-line arguments override environment settings: `--server URL`, `--room CODE`, and `--first-player white|black`. The matching environment variables are `GOTG_SERVER`, `GOTG_ROOM_CODE`, and `GOTG_FIRST_PLAYER`. The TUI displays the room code for the other player; deployments and moves are sent through the server's versioned WebSocket protocol.
 
 The native desktop client supports local hot-seat and server-hosted rooms; its setup screen accepts the server URL and room code. It also reads `GOTG_SERVER`, `GOTG_ROOM_CODE`, `GOTG_FIRST_PLAYER`, and `GOTG_MODE` at launch. The browser client can create or join server-hosted rooms from its setup screen and accepts `?server=URL`, `?room=CODE`, and `?first_player=white|black` URL parameters.
 

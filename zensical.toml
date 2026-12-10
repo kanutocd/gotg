@@ -40,6 +40,8 @@ features = [
   "search.suggest",
   "header.autohide",
 ]
+favicon = "images/favicon.png"
+
 
 [project.theme.icon]
 repo = "fontawesome/brands/github"

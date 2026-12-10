@@ -24,7 +24,7 @@ cd gotg
 ## Play in the terminal
 
 ```bash
-cargo run -p gotg-cli
+cargo run -p gotg-tui
 ```
 
 Choose who moves first with the left and right arrow keys, then press `Enter`.

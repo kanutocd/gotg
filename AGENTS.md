@@ -2,7 +2,7 @@
 
 ## 1. Project Overview
 Implement a deterministic, zero-trust multiplayer-ready engine and playable interface for the Filipino strategy board game **Game of the Generals** (*Salpakan*).
-- **Core Goal:** Separate pure game rules (`gotg-core`) from networking/arbiter state (`gotg-server`) and client rendering (`gotg-cli` or `gotg-web`), guaranteeing zero information leakage (fog-of-war) to clients.
+- **Core Goal:** Separate pure game rules (`gotg-core`) from networking/arbiter state (`gotg-server`) and client rendering (`gotg-tui` or `gotg-web`), guaranteeing zero information leakage (fog-of-war) to clients.
 - **Language & Edition:** Rust 2021+ (stable).
 
 ---
@@ -18,7 +18,7 @@ gotg/
     ├── gotg-core/              # Pure domain types, board math, challenge arbiter, state machine (no I/O)
     ├── gotg-protocol/          # Serde JSON/MessagePack wire types (ClientCommand, PlayerView, ServerEvent)
     ├── gotg-server/            # Authoritative room manager, WebSocket/Axum transport, fog-of-war filtering
-    └── gotg-cli/               # Local hot-seat & network TUI client (ratatui + crossterm)
+    └── gotg-tui/               # Local hot-seat & network TUI client (ratatui + crossterm)
 ```
 
 ---
@@ -90,7 +90,7 @@ When a piece moves onto an orthogonally adjacent square occupied by an enemy pie
 ---
 
 ## 5. Coding Standards & Constraints
-- **Zero `unwrap()` / `expect()` in library code:** Use `thiserror` (`GameError` enum) in `gotg-core` and `gotg-protocol`. `anyhow` is permitted in binaries (`gotg-server`, `gotg-cli`).
+- **Zero `unwrap()` / `expect()` in library code:** Use `thiserror` (`GameError` enum) in `gotg-core` and `gotg-protocol`. `anyhow` is permitted in binaries (`gotg-server`, `gotg-tui`).
 - **Determinism:** Do not call `rand::thread_rng()` or `SystemTime::now()` inside `gotg-core`. Pass seeds or timestamps explicitly if needed.
 - **Formatting & Lints:** All commits must pass `cargo fmt --check` and `cargo clippy --workspace --all-targets -- -D warnings`.
 
@@ -108,12 +108,12 @@ cargo test --workspace
 ### Implementation Order (Milestones)
 1. **Milestone 1 (`gotg-core`):** Implement types, setup validation with arbitrary valid home-zone layouts, first-player selection, orthogonal movement, full combat matrix, agreed-draw handling, and Flag back-rank victory logic (including immediate victory when no enemy can challenge). Write exhaustive unit tests for every combat pair and edge case.
 2. **Milestone 2 (`gotg-protocol`):** Define versioned JSON messages and `to_player_view` redaction tests proving enemy ranks cannot be inferred from serialized payloads.
-3. **Milestone 3 (`gotg-cli`):** Build a playable local 2-player hot-seat TUI with pass-the-screen masking between turns so rules can be playtested immediately.
+3. **Milestone 3 (`gotg-tui`):** Build a playable local 2-player hot-seat TUI with pass-the-screen masking between turns so rules can be playtested immediately.
 4. **Milestone 4 (`gotg-server`):** Add `axum` WebSocket multiplayer rooms, matchmaking codes, and reconnection tokens.
 
 ## 7. Approved Follow-up UI Milestones
 These milestones are approved for implementation after Milestone 4.
 
 5. **UI-neutral client layer:** Extract client-side interaction state from terminal rendering so multiple frontends can use the same setup, move, challenge-result, turn, and draw flows. Consume `PlayerView` and protocol messages; do not give clients direct access to `BoardState` or duplicate game rules in a UI crate.
-6. **Full terminal UI (`gotg-cli`):** Build the hot-seat and, where practical, network terminal interface with Ratatui and Crossterm. Support private deployments, first-player choice, board navigation, moves, draw offers, challenge outcomes, and pass-the-device masking. Keep rank visibility scoped to the active local player.
+6. **Full terminal UI (`gotg-tui`):** Build the hot-seat and, where practical, network terminal interface with Ratatui and Crossterm. Support private deployments, first-player choice, board navigation, moves, draw offers, challenge outcomes, and pass-the-device masking. Keep rank visibility scoped to the active local player.
 7. **Desktop or browser frontend:** Choose the target before implementation. Use `egui` for a native desktop application, or a browser frontend built with WebAssembly and `wasm-bindgen`. Both options must use the shared client/protocol layer and preserve the same fog-of-war rules. Keep framework-specific code outside `gotg-core` and `gotg-protocol`.

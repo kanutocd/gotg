@@ -320,7 +320,7 @@ impl ClientConfig {
                     };
                 }
                 "--help" | "-h" => {
-                    println!("gotg-cli [--mode interactive|create|join] [--server URL] [--room CODE] [--first-player white|black]\nEnvironment: GOTG_MODE, GOTG_SERVER, GOTG_ROOM_CODE, GOTG_FIRST_PLAYER");
+                    println!("gotg-tui [--mode interactive|create|join] [--server URL] [--room CODE] [--first-player white|black]\nEnvironment: GOTG_MODE, GOTG_SERVER, GOTG_ROOM_CODE, GOTG_FIRST_PLAYER");
                     std::process::exit(0);
                 }
                 other => return Err(format!("Unknown argument: {other}")),

@@ -52,15 +52,15 @@ reconnect tokens, deployments, and hidden ranks.
 
 ## Create or join a room
 
-In the CLI, start with `cargo run -p gotg-cli`. Press `n` to create a room; the
+In the TUI, start with `cargo run -p gotg-tui`. Press `n` to create a room; the
 client displays the room code to share with the second player. To join, set
 `GOTG_ROOM_CODE` and press `j`:
 
 ```bash
-GOTG_ROOM_CODE=ABCD cargo run -p gotg-cli
+GOTG_ROOM_CODE=ABCD cargo run -p gotg-tui
 ```
 
-The CLI uses `http://127.0.0.1:3000` by default. Set `GOTG_SERVER` or pass
+The TUI uses `http://127.0.0.1:3000` by default. Set `GOTG_SERVER` or pass
 `--server URL` to connect to another server. `--mode create|join|interactive`
 or `GOTG_MODE` chooses startup behavior, and `--first-player white|black` or
 `GOTG_FIRST_PLAYER` selects who moves first. Command-line values override the
