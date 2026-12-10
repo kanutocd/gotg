@@ -7,8 +7,8 @@ use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
 use gotg_client::{
-    place_deployment_piece, randomize_deployment, ClientConfig, ClientSession, ClientStartupMode,
-    ClientStatus, DeploymentError, HotSeatSetup,
+    is_legal_move_destination, place_deployment_piece, randomize_deployment, ClientConfig,
+    ClientSession, ClientStartupMode, ClientStatus, DeploymentError, HotSeatSetup,
 };
 use gotg_core::ROSTER;
 use gotg_protocol::{
@@ -21,7 +21,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 use ratatui::{Frame, Terminal};
-use std::io::{self, Stdout};
+use std::io::{self, Stdout, Write};
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -40,6 +40,7 @@ struct App {
     session: Option<ClientSession>,
     cursor: Position,
     selected: Option<Position>,
+    drag_from: Option<Position>,
     notice: String,
     network: Option<gotg_client::NetworkConnection>,
     network_player: Option<Player>,
@@ -55,6 +56,7 @@ impl App {
             session: None,
             cursor: Position { row: 1, col: 4 },
             selected: None,
+            drag_from: None,
             notice: "Choose who moves first with ←/→ or scroll, then press Enter.".into(),
             network: None,
             network_player: None,
@@ -138,7 +140,43 @@ impl App {
                     let board = board_and_sidebar_areas(main_area(area))[0];
                     if let Some(position) = board_position(board, mouse.column, mouse.row) {
                         self.cursor = position;
+                        if self.screen == Screen::Playing && self.current_turn_piece(position) {
+                            self.selected = Some(position);
+                            self.drag_from = Some(position);
+                            self.notice =
+                                "Drag to a destination and release, or click a destination.".into();
+                            return true;
+                        }
                         return self.handle(KeyCode::Enter);
+                    }
+                }
+            }
+            MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Moved
+                if self.drag_from.is_some() =>
+            {
+                let board = board_and_sidebar_areas(main_area(area))[0];
+                if let Some(position) = board_position(board, mouse.column, mouse.row) {
+                    self.cursor = position;
+                }
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                if let Some(from) = self.drag_from.take() {
+                    let board = board_and_sidebar_areas(main_area(area))[0];
+                    match board_position(board, mouse.column, mouse.row) {
+                        Some(to) if to != from => {
+                            self.cursor = to;
+                            return self.handle(KeyCode::Enter);
+                        }
+                        Some(_) => {
+                            self.cursor = from;
+                            self.notice =
+                                "Piece selected. Drag to a destination or click one.".into();
+                        }
+                        None => {
+                            self.selected = None;
+                            self.notice =
+                                "Drag canceled; release on a board square to move.".into();
+                        }
                     }
                 }
             }
@@ -163,6 +201,18 @@ impl App {
             _ => {}
         }
         true
+    }
+
+    fn current_turn_piece(&self, position: Position) -> bool {
+        let Some(view) = self.session.as_ref().and_then(ClientSession::view) else {
+            return false;
+        };
+        let ViewGameState::InProgress { turn, .. } = view.state else {
+            return false;
+        };
+        view.pieces
+            .iter()
+            .any(|piece| piece.owner == turn && piece.position == position)
     }
 
     fn handle_deploy(&mut self, player: Player, key: KeyCode) {
@@ -369,6 +419,7 @@ fn main() -> io::Result<()> {
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
     let result = run(&mut terminal, config);
+    let pointer_cleanup = set_mouse_pointer_grabbing(false);
     let mouse_cleanup = execute!(
         terminal.backend_mut(),
         DisableMouseCapture,
@@ -377,6 +428,7 @@ fn main() -> io::Result<()> {
     let raw_mode_cleanup = disable_raw_mode();
     let cursor_cleanup = terminal.show_cursor();
     result?;
+    pointer_cleanup?;
     mouse_cleanup?;
     raw_mode_cleanup?;
     cursor_cleanup
@@ -384,6 +436,7 @@ fn main() -> io::Result<()> {
 
 fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>, config: ClientConfig) -> io::Result<()> {
     let mut app = App::new();
+    let mut pointer_grabbed = false;
     app.config = config.clone();
     app.setup.first_player = config.first_player;
     match config.startup_mode {
@@ -395,22 +448,34 @@ fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>, config: ClientConfig) 
         app.poll_network();
         terminal.draw(|frame| draw(frame, &app))?;
         if event::poll(Duration::from_millis(50))? {
-            match event::read()? {
-                Event::Key(key) if key.kind == KeyEventKind::Press => {
-                    if !app.handle(key.code) {
-                        return Ok(());
-                    }
-                }
+            let keep_running = match event::read()? {
+                Event::Key(key) if key.kind == KeyEventKind::Press => app.handle(key.code),
                 Event::Mouse(mouse) => {
                     let (width, height) = crossterm::terminal::size()?;
-                    if !app.handle_mouse(mouse, Rect::new(0, 0, width, height)) {
-                        return Ok(());
-                    }
+                    app.handle_mouse(mouse, Rect::new(0, 0, width, height))
                 }
-                _ => {}
+                _ => true,
+            };
+            let is_dragging = app.drag_from.is_some();
+            if is_dragging != pointer_grabbed {
+                set_mouse_pointer_grabbing(is_dragging)?;
+                pointer_grabbed = is_dragging;
+            }
+            if !keep_running {
+                return Ok(());
             }
         }
     }
+}
+
+fn set_mouse_pointer_grabbing(grabbing: bool) -> io::Result<()> {
+    let mut stdout = io::stdout().lock();
+    if grabbing {
+        stdout.write_all(b"\x1b]22;>grabbing\x1b\\")?;
+    } else {
+        stdout.write_all(b"\x1b]22;<\x1b\\")?;
+    }
+    stdout.flush()
 }
 
 fn draw(frame: &mut Frame<'_>, app: &App) {
@@ -472,7 +537,7 @@ fn draw_choice(frame: &mut Frame<'_>, app: &App, area: ratatui::layout::Rect) {
 fn draw_deployment(frame: &mut Frame<'_>, app: &App, player: Player, area: ratatui::layout::Rect) {
     let split = board_and_sidebar_areas(area);
     let army = &app.setup.deployments[player_index(player)];
-    let board = board_lines(None, &app.cursor, None, army);
+    let board = board_lines(None, &app.cursor, None, None, army);
     frame.render_widget(
         Paragraph::new(board).block(
             Block::default()
@@ -529,7 +594,7 @@ fn draw_game(frame: &mut Frame<'_>, app: &App, area: ratatui::layout::Rect) {
             },
         })
         .collect();
-    let board = board_lines(Some(view), &app.cursor, app.selected, &cells);
+    let board = board_lines(Some(view), &app.cursor, app.selected, app.drag_from, &cells);
     frame.render_widget(
         Paragraph::new(board).block(
             Block::default()
@@ -568,6 +633,7 @@ fn board_lines(
     view: Option<&PlayerView>,
     cursor: &Position,
     selected: Option<Position>,
+    drag_from: Option<Position>,
     pieces: &[DeploymentPiece],
 ) -> Vec<Line<'static>> {
     let mut header = vec![Span::raw("      ")];
@@ -587,14 +653,26 @@ fn board_lines(
                 .unwrap_or_else(|| "  ·  ".into());
             let focused = *cursor == position;
             let is_selected = selected == Some(position);
-            let color = if focused {
+            let is_legal_drop = drag_from.is_some_and(|from| {
+                view.is_some_and(|view| is_legal_move_destination(view, from, position))
+            });
+            let is_hovered_drop = drag_from.is_some_and(|from| focused && from != position);
+            let color = if is_hovered_drop || focused {
                 Color::Black
+            } else if is_legal_drop {
+                Color::White
             } else if is_selected {
                 Color::Yellow
             } else {
                 Color::White
             };
-            let bg = if focused {
+            let bg = if is_hovered_drop && is_legal_drop {
+                Color::Rgb(130, 235, 130)
+            } else if is_hovered_drop {
+                Color::Rgb(150, 65, 55)
+            } else if is_legal_drop {
+                Color::Rgb(35, 105, 60)
+            } else if focused {
                 Color::Yellow
             } else if (row + col) % 2 == 0 {
                 Color::Rgb(68, 62, 52)
@@ -603,14 +681,13 @@ fn board_lines(
             };
             spans.push(Span::styled(
                 format!("{text:^5}"),
-                Style::default()
-                    .fg(color)
-                    .bg(bg)
-                    .add_modifier(if is_selected {
+                Style::default().fg(color).bg(bg).add_modifier(
+                    if is_selected || is_legal_drop || is_hovered_drop {
                         Modifier::BOLD
                     } else {
                         Modifier::empty()
-                    }),
+                    },
+                ),
             ));
         }
         lines.push(Line::from(spans));
@@ -805,10 +882,91 @@ mod tests {
             mouse(MouseEventKind::Down(MouseButton::Left), column, row)
         };
 
-        app.handle_mouse(click(Position { row: 1, col: 6 }), area);
+        let source = click(Position { row: 1, col: 6 });
+        app.handle_mouse(source, area);
         assert_eq!(app.selected, Some(Position { row: 1, col: 6 }));
+        app.handle_mouse(
+            mouse(
+                MouseEventKind::Up(MouseButton::Left),
+                source.column,
+                source.row,
+            ),
+            area,
+        );
         app.handle_mouse(click(Position { row: 1, col: 7 }), area);
         assert_eq!(app.screen, Screen::Handoff(Player::Black, false));
+    }
+
+    #[test]
+    fn dragging_a_piece_moves_it_on_release_over_a_square() {
+        let mut app = App::new();
+        app.session = Some(
+            ClientSession::hot_seat(
+                deployment(Player::White),
+                deployment(Player::Black),
+                Player::White,
+            )
+            .expect("valid test deployments"),
+        );
+        app.screen = Screen::Playing;
+
+        let area = Rect::new(0, 0, 100, 40);
+        let board = board_and_sidebar_areas(main_area(area))[0];
+        let mouse_at = |kind, position: Position| {
+            let column = board.x + 7 + u16::from(position.col) * 5 + 2;
+            let row = board.y + 2 + u16::from(7 - position.row);
+            mouse(kind, column, row)
+        };
+        let from = Position { row: 1, col: 6 };
+        let to = Position { row: 1, col: 7 };
+
+        app.handle_mouse(
+            mouse_at(MouseEventKind::Down(MouseButton::Left), from),
+            area,
+        );
+        assert_eq!(app.drag_from, Some(from));
+        app.handle_mouse(mouse_at(MouseEventKind::Drag(MouseButton::Left), to), area);
+        assert_eq!(app.cursor, to);
+        app.handle_mouse(mouse_at(MouseEventKind::Up(MouseButton::Left), to), area);
+
+        assert_eq!(app.drag_from, None);
+        assert_eq!(app.screen, Screen::Handoff(Player::Black, false));
+        let view = app.session.as_ref().and_then(ClientSession::view).unwrap();
+        assert!(view.pieces.iter().any(|piece| piece.position == to));
+    }
+
+    #[test]
+    fn drag_board_highlights_legal_and_hovered_destinations_differently() {
+        let session = ClientSession::hot_seat(
+            deployment(Player::White),
+            deployment(Player::Black),
+            Player::White,
+        )
+        .expect("valid test deployments");
+        let view = session.view().expect("active player view");
+        let from = Position { row: 1, col: 6 };
+        let legal = Position { row: 1, col: 7 };
+        let pieces = [];
+        let cursor_elsewhere = Position { row: 0, col: 8 };
+        let legal_lines = board_lines(
+            Some(view),
+            &cursor_elsewhere,
+            Some(from),
+            Some(from),
+            &pieces,
+        );
+        let hovered_lines = board_lines(Some(view), &legal, Some(from), Some(from), &pieces);
+        let line = 1 + usize::from(7 - legal.row);
+        let cell = 1 + usize::from(legal.col);
+
+        assert_eq!(
+            legal_lines[line].spans[cell].style.bg,
+            Some(Color::Rgb(35, 105, 60))
+        );
+        assert_eq!(
+            hovered_lines[line].spans[cell].style.bg,
+            Some(Color::Rgb(130, 235, 130))
+        );
     }
 
     #[test]

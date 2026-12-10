@@ -37,8 +37,9 @@ their own ranks.
 During play, use the arrows to select a board square. Press `Enter` on one of
 your pieces, move to an adjacent destination, then press `Enter` again. Press
 `d` to offer a draw; respond to an opponent's offer with `y` to accept or `n`
-to decline. You can click a piece and then a destination instead; the scroll
-wheel moves the cursor. Press `q` or `Esc` to quit.
+to decline. You can click a piece and then a destination or drag the piece and
+release it on a square; the scroll wheel moves the cursor. Press `q` or `Esc`
+to quit.
 
 ## Play in the desktop client
 

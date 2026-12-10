@@ -8,7 +8,7 @@ Rust workspace for the Salpakan rules engine, versioned protocol, hot-seat TUI, 
 cargo run -p gotg-tui
 ```
 
-The Ratatui hot-seat interface asks who moves first, then gives each player a private 21-piece deployment screen. Click a home square to place a piece; during play, click a piece and then its destination. The scroll wheel moves the cursor, and the arrow keys and `Enter` remain available. Press `d` to offer a draw (`y`/`n` to respond). A private handoff screen appears between turns; press `Enter` when the next player is ready. Press `q` or `Esc` to leave.
+The Ratatui hot-seat interface asks who moves first, then gives each player a private 21-piece deployment screen. Click a home square to place a piece; during play, click a piece and then its destination, or drag a piece and release it on a square. The scroll wheel moves the cursor, and the arrow keys and `Enter` remain available. Press `d` to offer a draw (`y`/`n` to respond). A private handoff screen appears between turns; press `Enter` when the next player is ready. Press `q` or `Esc` to leave.
 
 The TUI can also play through `gotg-server`. Start the server, then run `cargo run -p gotg-tui`. By default, press `n` to create a room or set `GOTG_ROOM_CODE` and press `j` to join. For scripted startup, use `--mode create|join|interactive` or `GOTG_MODE=create|join|interactive`; interactive remains the default. Join mode requires a room code. Command-line arguments override environment settings: `--server URL`, `--room CODE`, and `--first-player white|black`. The matching environment variables are `GOTG_SERVER`, `GOTG_ROOM_CODE`, and `GOTG_FIRST_PLAYER`. The TUI displays the room code for the other player; deployments and moves are sent through the server's versioned WebSocket protocol.
 
