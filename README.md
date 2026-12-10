@@ -1,19 +1,6 @@
 # Game of the Generals
 
-[![CI](https://img.shields.io/github/actions/workflow/status/kanutocd/gotg/ci.yml?logo=github&label=CI)](https://github.com/kanutocd/gotg/actions/workflows/ci.yml)
-[![Documentation](https://img.shields.io/github/actions/workflow/status/kanutocd/gotg/docs.yml?logo=github&label=Documentation)](https://github.com/kanutocd/gotg/actions/workflows/docs.yml)
-[![Latest tag](https://img.shields.io/github/v/tag/kanutocd/gotg?logo=github)](https://github.com/kanutocd/gotg/tags)
-[![License](https://img.shields.io/github/license/kanutocd/gotg?logo=opensourceinitiative)](LICENSE.txt)
-[![gotg-core](https://img.shields.io/crates/v/gotg-core?logo=rust)](https://crates.io/crates/gotg-core)
-[![gotg-assets](https://img.shields.io/crates/v/gotg-assets?logo=rust)](https://crates.io/crates/gotg-assets)
-[![gotg-protocol](https://img.shields.io/crates/v/gotg-protocol?logo=rust)](https://crates.io/crates/gotg-protocol)
-[![gotg-client](https://img.shields.io/crates/v/gotg-client?logo=rust)](https://crates.io/crates/gotg-client)
-[![gotg-server](https://img.shields.io/crates/v/gotg-server?logo=rust)](https://crates.io/crates/gotg-server)
-[![gotg-tui](https://img.shields.io/crates/v/gotg-tui?logo=rust)](https://crates.io/crates/gotg-tui)
-[![gotg-desktop](https://img.shields.io/crates/v/gotg-desktop?logo=rust)](https://crates.io/crates/gotg-desktop)
-[![gotg-web](https://img.shields.io/crates/v/gotg-web?logo=rust)](https://crates.io/crates/gotg-web)
-[![npm version](https://img.shields.io/npm/v/%40kanutocd/gotg-web?logo=npm)](https://www.npmjs.com/package/@kanutocd/gotg-web)
-[![npm downloads](https://img.shields.io/npm/dm/%40kanutocd/gotg-web?logo=npm)](https://www.npmjs.com/package/@kanutocd/gotg-web)
+[![CI](https://img.shields.io/github/actions/workflow/status/kanutocd/gotg/ci.yml?logo=github&label=CI)](https://github.com/kanutocd/gotg/actions/workflows/ci.yml) [![Documentation](https://img.shields.io/github/actions/workflow/status/kanutocd/gotg/docs.yml?logo=github&label=Documentation)](https://github.com/kanutocd/gotg/actions/workflows/docs.yml) [![Latest tag](https://img.shields.io/github/v/tag/kanutocd/gotg?label=Latest+Tag&logo=github)](https://github.com/kanutocd/gotg/tags) [![License](https://img.shields.io/github/license/kanutocd/gotg?logo=opensourceinitiative&logoColor=white&label=License)](LICENSE.txt) [![gotg-core](https://img.shields.io/crates/v/gotg-core?label=gotg-core&logo=rust&color=396839)](https://crates.io/crates/gotg-core) [![gotg-assets](https://img.shields.io/crates/v/gotg-assets?logo=rust&label=gotg-assets&color=396839)](https://crates.io/crates/gotg-assets) [![gotg-protocol](https://img.shields.io/crates/v/gotg-protocol?color=396839&logo=rust&label=gotg-protocol)](https://crates.io/crates/gotg-protocol) [![gotg-client](https://img.shields.io/crates/v/gotg-client?label=gotg-client&logo=rust&color=396839)](https://crates.io/crates/gotg-client) [![gotg-server](https://img.shields.io/crates/v/gotg-server?label=gotg-server&logo=rust&color=396839)](https://crates.io/crates/gotg-server) [![gotg-tui](https://img.shields.io/crates/v/gotg-tui?color=396839&label=gotg-tui&logo=rust)](https://crates.io/crates/gotg-tui) [![gotg-desktop](https://img.shields.io/crates/v/gotg-desktop?label=gotg-desktop&logo=rust&color=396839)](https://crates.io/crates/gotg-desktop) [![gotg-web](https://img.shields.io/crates/v/gotg-web?logo=rust&label=gotg-web&color=396839)](https://crates.io/crates/gotg-web) [![npm version](https://img.shields.io/npm/v/%40kanutocd/gotg-web?color=CB3837&logoColor=white&logo=npm&labelColor=grey&&label=%40kanutocd/gotg-web)](https://www.npmjs.com/package/@kanutocd/gotg-web) [![npm downloads](https://img.shields.io/npm/dm/%40kanutocd/gotg-web?label=%40kanutocd/gotg-web+downloads&logo=npm&color=CB3837)](https://www.npmjs.com/package/@kanutocd/gotg-web)
 
 Rust workspace for the Salpakan rules engine, versioned protocol, hot-seat TUI, and authoritative server.
 
