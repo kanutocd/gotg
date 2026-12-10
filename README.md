@@ -19,6 +19,12 @@
 
 Rust workspace for the Salpakan rules engine, versioned protocol, hot-seat TUI, and authoritative server.
 
+## Published packages
+
+The Rust crates are published on crates.io: [gotg-core](https://crates.io/crates/gotg-core), [gotg-assets](https://crates.io/crates/gotg-assets), [gotg-protocol](https://crates.io/crates/gotg-protocol), [gotg-client](https://crates.io/crates/gotg-client), [gotg-server](https://crates.io/crates/gotg-server), [gotg-tui](https://crates.io/crates/gotg-tui), [gotg-desktop](https://crates.io/crates/gotg-desktop), and [gotg-web](https://crates.io/crates/gotg-web).
+
+The browser client’s JavaScript bindings and WebAssembly module are published as [`@kanutocd/gotg-web` on npm](https://www.npmjs.com/package/@kanutocd/gotg-web).
+
 ## Run locally
 
 ```sh
