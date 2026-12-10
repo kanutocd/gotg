@@ -4,9 +4,9 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-gotg-client = { path = "../gotg-client" }
-gotg-core = { path = "../gotg-core" }
-gotg-protocol = { path = "../gotg-protocol" }
+gotg-client.workspace = true
+gotg-core.workspace = true
+gotg-protocol.workspace = true
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm_0_29"] }
 crossterm = "0.29"
 

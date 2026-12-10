@@ -4,8 +4,8 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-gotg-core = { path = "../gotg-core" }
-gotg-protocol = { path = "../gotg-protocol" }
+gotg-core.workspace = true
+gotg-protocol.workspace = true
 anyhow = "1"
 axum = { version = "0.7", features = ["ws"] }
 futures-util = "0.3"

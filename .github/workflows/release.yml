@@ -1,0 +1,56 @@
+name: Publish crates
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: crates-io-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish workspace crates
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check out tagged source
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Verify release tag matches workspace version
+        run: |
+          version="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "gotg-core") | .version')"
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match workspace version v$version"
+            exit 1
+          fi
+
+      # Configure this workflow as a trusted publisher in the settings of each
+      # crate on crates.io; this avoids storing a long-lived registry token.
+      - name: Authenticate with crates.io
+        id: auth
+        uses: rust-lang/crates-io-auth-action@v1
+
+      # Keep this dependency order: Cargo checks published dependency versions
+      # when packaging each downstream crate.
+      - name: Publish crates
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: |
+          set -e
+          cargo publish --locked -p gotg-core
+          cargo publish --locked -p gotg-protocol
+          cargo publish --locked -p gotg-client
+          cargo publish --locked -p gotg-server
+          cargo publish --locked -p gotg-tui
+          cargo publish --locked -p gotg-desktop
+          cargo publish --locked -p gotg-web
