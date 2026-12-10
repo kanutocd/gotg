@@ -31,7 +31,7 @@ jobs:
         run: .venv-zensical/bin/zensical build --clean --strict
       - name: Download browser demo from CI
         if: github.event_name == 'workflow_run'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: gotg-web-demo
           path: crates/gotg-web/web
