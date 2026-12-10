@@ -10,6 +10,8 @@ Each player has 21 pieces with hidden ranks. The board uses row numbers 0–7 an
 files A–I. White deploys at rows 0–2; Black deploys at rows 5–7. Rows 3–4
 begin empty.
 
+For background on the game, see [Game of the Generals on Wikipedia](https://en.wikipedia.org/wiki/Game_of_the_Generals "Opens in another tab"){:target="_blank" rel="noopener"}.
+
 ## Deploy your army
 
 Each player places all 21 pieces on distinct squares in their own three home
