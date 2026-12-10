@@ -1,3 +1,20 @@
+//! WebAssembly bindings for the reusable GotG browser game session.
+//!
+//! The JavaScript-facing controller is [`WebGame`]. Import the generated
+//! wasm-bindgen module, await its initializer, then construct the controller:
+//!
+//! ```js
+//! import init, { WebGame } from "./pkg/gotg_web.js";
+//! await init();
+//! const game = new WebGame();
+//! game.start("white");
+//! console.log(JSON.parse(game.state_json()));
+//! ```
+//!
+//! For network mode, the host JavaScript application owns HTTP/WebSocket I/O:
+//! call `start_network`, send non-empty strings from `take_outgoing`, and
+//! deliver server events with `receive_server`. The server remains authoritative.
+
 use gotg_client::{
     is_legal_move_destination, place_deployment_piece, randomize_deployment, ClientSession,
     ClientStatus, DeploymentError, HotSeatSetup,
@@ -16,6 +33,10 @@ enum Screen {
 }
 
 #[wasm_bindgen]
+/// JavaScript-facing controller for local and server-hosted games.
+///
+/// This type does not open a network connection. In network mode, the host
+/// JavaScript code exchanges protocol JSON with gotg-server.
 pub struct WebGame {
     screen: Screen,
     setup: HotSeatSetup,
@@ -28,6 +49,7 @@ pub struct WebGame {
 #[wasm_bindgen]
 impl WebGame {
     #[wasm_bindgen(constructor)]
+    /// Creates a controller at the first-player selection screen.
     pub fn new() -> Self {
         Self {
             screen: Screen::Setup,
@@ -39,6 +61,8 @@ impl WebGame {
         }
     }
 
+    /// Starts local hot-seat setup. The string `black` selects Black; other
+    /// values select White. White deploys first.
     pub fn start(&mut self, first_player: &str) {
         self.setup.first_player = if first_player.eq_ignore_ascii_case("black") {
             Player::Black
@@ -49,6 +73,10 @@ impl WebGame {
         self.notice = "Deploy White's army in rows 0–2.".into();
     }
 
+    /// Starts a network session for the assigned player, ready to deploy.
+    ///
+    /// The host must establish the connection and deliver server events via
+    /// `receive_server`. The string `black` selects Black; other values select White.
     pub fn start_network(&mut self, player: &str) {
         let player = if player.eq_ignore_ascii_case("black") {
             Player::Black
@@ -62,6 +90,8 @@ impl WebGame {
         self.notice = format!("Connected as {player:?}. Deploy privately.");
     }
 
+    /// Processes one serialized server event in network mode.
+    /// Invalid input is reported through the controller notice and does not panic.
     pub fn receive_server(&mut self, message_json: &str) {
         let message = match serde_json::from_str(message_json) {
             Ok(message) => message,
@@ -94,14 +124,19 @@ impl WebGame {
         }
     }
 
+    /// Takes the next serialized client message, or an empty string if none exists.
+    /// The host should send any non-empty value to the room WebSocket.
     pub fn take_outgoing(&mut self) -> String {
         self.outgoing.take().unwrap_or_default()
     }
 
+    /// Replaces the user-visible status notice.
     pub fn set_notice(&mut self, notice: &str) {
         self.notice = notice.to_owned();
     }
 
+    /// Places the next roster piece at the given coordinate during setup.
+    /// Invalid placements leave setup unchanged and update the notice.
     pub fn deploy(&mut self, row: u8, col: u8) {
         let Screen::Deploy(player) = self.screen else {
             self.notice = "Deployment is not active.".into();
@@ -129,6 +164,7 @@ impl WebGame {
         }
     }
 
+    /// Randomly fills the active player's remaining deployment squares.
     pub fn random_deploy(&mut self) {
         let Screen::Deploy(player) = self.screen else {
             self.notice = "Deployment is not active.".into();
@@ -138,6 +174,7 @@ impl WebGame {
         self.finish_deployment(player);
     }
 
+    /// Confirms the current handoff or advances local setup to its next stage.
     pub fn ready(&mut self) {
         match self.screen {
             Screen::Handoff(Player::Black, true) => {
@@ -153,6 +190,8 @@ impl WebGame {
         }
     }
 
+    /// Submits a move between board coordinates.
+    /// Local play applies it through the shared engine; network play queues a message.
     pub fn move_piece(&mut self, from_row: u8, from_col: u8, to_row: u8, to_col: u8) {
         let (Some(from), Some(to)) = (
             Position::new(from_row, from_col),
@@ -164,6 +203,8 @@ impl WebGame {
         self.command(ClientCommand::Move { from, to });
     }
 
+    /// Returns UI guidance on whether a visible piece can move to a square.
+    /// The core or server still validates every submitted move.
     pub fn can_move_to(&self, from_row: u8, from_col: u8, to_row: u8, to_col: u8) -> bool {
         let (Some(from), Some(to)) = (
             Position::new(from_row, from_col),
@@ -177,13 +218,17 @@ impl WebGame {
             .is_some_and(|view| is_legal_move_destination(view, from, to))
     }
 
+    /// Offers a draw in the current session.
     pub fn offer_draw(&mut self) {
         self.command(ClientCommand::OfferDraw);
     }
+    /// Accepts or rejects the opponent's pending draw offer.
     pub fn respond_draw(&mut self, accept: bool) {
         self.command(ClientCommand::RespondDraw { accept });
     }
 
+    /// Returns the controller state as JSON for the JavaScript UI.
+    /// Includes progress and the redacted player view, never hidden opponent ranks.
     pub fn state_json(&self) -> String {
         let (phase, player, setup_handoff) = match self.screen {
             Screen::Setup => ("setup", "", false),

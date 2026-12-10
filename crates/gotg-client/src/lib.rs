@@ -1,3 +1,21 @@
+//! UI-neutral setup, validation guidance, and match-session APIs for GotG clients.
+//!
+//! Hot-seat behavior is shared across frontends. In network games, legality
+//! helpers are presentation guidance; the server remains authoritative.
+//!
+//! # Hot-seat setup example
+//!
+//! ```
+//! use gotg_client::{place_deployment_piece, HotSeatSetup};
+//! use gotg_core::{Player, Position};
+//! let mut setup = HotSeatSetup::default();
+//! let piece = place_deployment_piece(
+//!     &mut setup.deployments, Player::White, Position { row: 0, col: 0 }
+//! )?;
+//! assert_eq!(setup.deployments[0][0].piece, piece);
+//! # Ok::<(), gotg_client::DeploymentError>(())
+//! ```
+
 use gotg_core::{
     BoardState, ChallengeResult, GameError, GameState, Piece, PieceId, PlacedPiece, Player,
     PlayerView, Position, ViewGameState, ROSTER,
@@ -20,8 +38,11 @@ use thiserror::Error;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DeploymentError {
+    /// The square is outside the player's three home rows.
     OutsideHome,
+    /// Another piece already occupies the square.
     Occupied,
+    /// All roster pieces have already been placed.
     Complete,
 }
 
@@ -47,7 +68,9 @@ pub fn is_legal_move_destination(view: &PlayerView, from: Position, to: Position
 
 /// Shared hot-seat setup data used by the terminal, desktop, and browser frontends.
 pub struct HotSeatSetup {
+    /// Player who takes the first turn after setup.
     pub first_player: Player,
+    /// White and Black deployments, indexed in that order.
     pub deployments: [Vec<DeploymentPiece>; 2],
 }
 
@@ -64,6 +87,9 @@ impl Default for HotSeatSetup {
 }
 
 /// Adds the next roster piece to a player's deployment after checking the home zone and square.
+///
+/// The next rank follows [`gotg_core::ROSTER`]. Returns an error for an
+/// occupied/out-of-zone square or after all 21 pieces are placed.
 pub fn place_deployment_piece(
     deployments: &mut [Vec<DeploymentPiece>; 2],
     player: Player,
@@ -89,6 +115,9 @@ pub fn place_deployment_piece(
 }
 
 /// Randomly completes a player's deployment while preserving any pieces already placed.
+///
+/// Uses the platform RNG and fills remaining roster entries into open home
+/// squares. Existing placements are preserved.
 pub fn randomize_deployment(deployments: &mut [Vec<DeploymentPiece>; 2], player: Player) {
     let army = &mut deployments[usize::from(player == Player::Black)];
     let mut remaining_pieces = ROSTER.to_vec();
@@ -119,8 +148,11 @@ pub fn randomize_deployment(deployments: &mut [Vec<DeploymentPiece>; 2], player:
 /// Native REST and WebSocket connection to a gotg-server room.
 #[cfg(not(target_arch = "wasm32"))]
 pub struct NetworkConnection {
+    /// Room and player credentials returned by the server.
     pub credentials: gotg_protocol::RoomCredentials,
+    /// Send commands to the connection worker through this channel.
     pub commands: Sender<ClientMessage>,
+    /// Receive server events from this channel.
     pub events: Receiver<ServerMessage>,
 }
 
@@ -128,6 +160,8 @@ pub struct NetworkConnection {
 impl NetworkConnection {
     /// Creates a room when `room_code` is absent, otherwise joins the named room.
     /// Native clients share this transport; browser clients use browser WebSocket/fetch APIs.
+    /// `server` must be an `http://` base URL. Setup failures are returned as
+    /// strings; subsequent transport events arrive on the public event channel.
     pub fn open(
         server: &str,
         room_code: Option<&str>,
@@ -241,24 +275,33 @@ fn http_request(server: &str, path: &str, body: Option<&str>) -> Result<String, 
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ClientMode {
+    /// Two players share a device; only the active player's ranks are shown.
     HotSeat,
+    /// One player connects to the authoritative server.
     Network,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ClientStartupMode {
+    /// Use the frontend's normal startup screen.
     #[default]
     Interactive,
+    /// Start by creating a network room.
     CreateRoom,
+    /// Start by joining the configured room.
     JoinRoom,
 }
 
 /// Common client startup settings; browsers apply URL query overrides in their JS shell.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ClientConfig {
+    /// Base URL for the server.
     pub server_url: String,
+    /// Room code to join; absent means create a room.
     pub room_code: Option<String>,
+    /// First mover when creating a room.
     pub first_player: Player,
+    /// Startup flow preferred by the frontend.
     pub startup_mode: ClientStartupMode,
 }
 
@@ -274,6 +317,9 @@ impl Default for ClientConfig {
 }
 
 impl ClientConfig {
+    /// Loads `GOTG_*` environment settings and applies CLI argument overrides.
+    /// Invalid or incomplete values return a descriptive string error. This
+    /// method is unavailable on wasm targets.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn from_env_and_args() -> Result<Self, String> {
         let mut config = Self {
@@ -370,35 +416,52 @@ fn parse_startup_mode(value: &str) -> Result<ClientStartupMode, String> {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ClientStatus {
+    /// Network session is awaiting its first server event.
     Connecting,
+    /// Server requested this player's deployment.
     DeploymentRequired,
+    /// Deployment was accepted.
     SetupAccepted,
+    /// Waiting for the opponent.
     WaitingForOpponent,
+    /// Match is active.
     InProgress,
+    /// Match ended.
     Finished,
+    /// Session encountered an error.
     Failed,
 }
 
+/// Result of dispatching a client action.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DispatchOutcome {
+    /// Versioned command to send in network mode; absent for hot-seat play.
     pub outgoing: Option<ClientMessage>,
+    /// Challenge result produced immediately in hot-seat mode.
     pub challenge: Option<ChallengeResult>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Error)]
 pub enum ClientError {
+    /// The action is unsupported by the current session mode.
     #[error("action is not available in this client mode")]
     WrongMode,
+    /// The action is not available to the active player.
     #[error("the active player cannot perform this action")]
     NotActive,
+    /// The game has already ended.
     #[error("the game has finished")]
     Finished,
+    /// The action does not match the current setup or connection lifecycle.
     #[error("action is invalid in the current setup or connection state")]
     InvalidState,
+    /// A received player view was addressed to someone else.
     #[error("server sent a player view for the wrong player")]
     WrongViewer,
+    /// The server message uses an unsupported protocol version.
     #[error("unsupported protocol version {0}")]
     UnsupportedVersion(u16),
+    /// The core rules rejected the requested action.
     #[error("game rule rejected the action: {0}")]
     Game(#[from] GameError),
 }
@@ -408,8 +471,10 @@ enum SessionKind {
     Network { player: Player },
 }
 
-/// Shared interaction state for the local terminal, native desktop, and browser clients.
-/// The complete board stays private to this adapter; callers can only read redacted `PlayerView`s.
+/// Shared interaction state for local hot-seat and network clients.
+///
+/// The complete board stays private; callers can read only redacted
+/// [`PlayerView`]s. Network actions are packaged for the authoritative server.
 pub struct ClientSession {
     kind: SessionKind,
     view: Option<PlayerView>,
@@ -419,6 +484,10 @@ pub struct ClientSession {
 }
 
 impl ClientSession {
+    /// Creates a hot-seat session from two complete deployments.
+    ///
+    /// Both rosters and home zones are validated by `gotg-core`. The initial
+    /// view is for the first player. Invalid setups return [`ClientError::Game`].
     pub fn hot_seat(
         white: Vec<DeploymentPiece>,
         black: Vec<DeploymentPiece>,
@@ -446,6 +515,7 @@ impl ClientSession {
         })
     }
 
+    /// Creates a network session for `player`, initially awaiting server events.
     pub fn network(player: Player) -> Self {
         Self {
             kind: SessionKind::Network { player },
@@ -456,6 +526,7 @@ impl ClientSession {
         }
     }
 
+    /// Returns whether this session is hot-seat or networked.
     pub fn mode(&self) -> ClientMode {
         match &self.kind {
             SessionKind::HotSeat { .. } => ClientMode::HotSeat,
@@ -463,22 +534,27 @@ impl ClientSession {
         }
     }
 
+    /// Returns the current session lifecycle status.
     pub fn status(&self) -> ClientStatus {
         self.status
     }
 
+    /// Returns the latest redacted view, if one is available.
     pub fn view(&self) -> Option<&PlayerView> {
         self.view.as_ref()
     }
 
+    /// Returns the player whose view is currently displayed.
     pub fn displayed_player(&self) -> Option<Player> {
         self.view.as_ref().map(|view| view.viewer)
     }
 
+    /// Returns the latest challenge result and IDs of removed pieces.
     pub fn last_challenge(&self) -> Option<&(ChallengeResult, Vec<PieceId>)> {
         self.last_challenge.as_ref()
     }
 
+    /// Returns the most recently received server error, if any.
     pub fn last_error(&self) -> Option<&str> {
         self.last_error.as_deref()
     }
@@ -534,6 +610,10 @@ impl ClientSession {
         }
     }
 
+    /// Applies a server event to a network session.
+    ///
+    /// Rejects unsupported versions and views addressed to another player.
+    /// Hot-seat sessions return [`ClientError::WrongMode`].
     pub fn receive(&mut self, message: ServerMessage) -> Result<(), ClientError> {
         let SessionKind::Network { player } = &self.kind else {
             return Err(ClientError::WrongMode);

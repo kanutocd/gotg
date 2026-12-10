@@ -1,3 +1,25 @@
+//! Versioned JSON message types shared by gotg clients and the server.
+//!
+//! Messages use a top-level numeric `version`; clients should reject versions
+//! they do not support rather than guessing at a payload shape. This crate also
+//! re-exports the player-view domain types used inside events.
+//!
+//! # Example
+//!
+//! ```
+//! use gotg_protocol::{ClientCommand, ClientMessage, Position, PROTOCOL_VERSION};
+//! let message = ClientMessage {
+//!     version: PROTOCOL_VERSION,
+//!     command: ClientCommand::Move {
+//!         from: Position { row: 2, col: 3 },
+//!         to: Position { row: 3, col: 3 },
+//!     },
+//! };
+//! let json = serde_json::to_string(&message)?;
+//! assert_eq!(ClientMessage::decode(&json)?, message);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+
 pub use gotg_core::{
     ChallengeResult, MaskedPiece, Piece, PieceId, Player, PlayerView, Position, ViewGameState,
     ViewPiece, ROSTER,
@@ -5,65 +27,100 @@ pub use gotg_core::{
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+/// Current version used by client and server message envelopes.
 pub const PROTOCOL_VERSION: u16 = 1;
+/// One piece and its destination in a player's submitted deployment.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct DeploymentPiece {
+    /// Rank being deployed.
     pub piece: Piece,
+    /// Home-zone square for this piece.
     pub position: Position,
 }
+/// Request to create a room and choose which player moves first.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct CreateRoomRequest {
+    /// Must equal [`PROTOCOL_VERSION`].
     pub version: u16,
+    /// Player who takes the first turn.
     pub first_player: Player,
 }
+/// Credentials returned after creating or joining a room.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RoomCredentials {
+    /// Protocol version negotiated for this room.
     pub version: u16,
+    /// Short room identifier shared with the opponent.
     pub room_code: String,
+    /// Player side assigned to this connection.
     pub player: Player,
+    /// Secret used to authenticate/re-establish the room connection.
     pub reconnect_token: String,
 }
+/// Public list of currently joinable room codes.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RoomListResponse {
+    /// Protocol version of the response.
     pub version: u16,
+    /// Room codes available to join.
     pub room_codes: Vec<String>,
 }
+/// Action sent by a client over the room transport.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientCommand {
+    /// Submit the complete private deployment for the assigned player.
     Deploy { pieces: Vec<DeploymentPiece> },
+    /// Move one piece to an adjacent square.
     Move { from: Position, to: Position },
+    /// Offer a draw to the opponent.
     OfferDraw,
+    /// Answer the opponent's pending draw offer.
     RespondDraw { accept: bool },
 }
+/// Versioned client-to-server command envelope.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ClientMessage {
+    /// Must be supported by the receiver.
     pub version: u16,
+    /// Requested action.
     pub command: ClientCommand,
 }
+/// Event sent from a room server to a client.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerEvent {
+    /// The client should submit its deployment.
     DeploymentRequired,
+    /// Server accepted this player's deployment.
     SetupAccepted,
+    /// Waiting for the opponent to connect or finish setup.
     WaitingForOpponent,
     View {
+        /// Redacted view for the receiving player; never contains enemy ranks.
         view: PlayerView,
     },
     ChallengeResolved {
+        /// Public result, without either piece's hidden rank.
         result: ChallengeResult,
+        /// IDs removed by the challenge.
         removed: Vec<PieceId>,
     },
     Error {
+        /// Human-readable failure description.
         message: String,
     },
 }
+/// Versioned server-to-client event envelope.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ServerMessage {
+    /// Version of the event format.
     pub version: u16,
+    /// Event payload.
     pub event: ServerEvent,
 }
 impl ServerMessage {
+    /// Wraps an event using the current [`PROTOCOL_VERSION`].
     pub fn new(event: ServerEvent) -> Self {
         Self {
             version: PROTOCOL_VERSION,
@@ -73,12 +130,15 @@ impl ServerMessage {
 }
 #[derive(Debug, Error)]
 pub enum ProtocolError {
+    /// The envelope version differs from [`PROTOCOL_VERSION`].
     #[error("unsupported protocol version {0}")]
     UnsupportedVersion(u16),
+    /// The input could not be parsed as the expected JSON message.
     #[error("invalid JSON message: {0}")]
     Json(#[from] serde_json::Error),
 }
 impl ClientMessage {
+    /// Decodes JSON and rejects messages with an unsupported protocol version.
     pub fn decode(json: &str) -> Result<Self, ProtocolError> {
         let message: Self = serde_json::from_str(json)?;
         if message.version != PROTOCOL_VERSION {

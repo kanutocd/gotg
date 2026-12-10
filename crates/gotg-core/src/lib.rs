@@ -1,16 +1,37 @@
+//! Rules engine and domain types for Game of the Generals.
+//!
+//! [`BoardState`] contains the complete arbiter-side position. Convert it with
+//! [`BoardState::to_player_view`] before sending data to a player so opponent
+//! ranks remain hidden.
+//!
+//! # Example
+//!
+//! ```
+//! use gotg_core::{Player, Position, COLS, ROWS};
+//! assert_eq!((ROWS, COLS), (8, 9));
+//! assert_eq!(Player::White.opponent(), Player::Black);
+//! assert!(Position::new(0, 0).is_some());
+//! ```
+
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use thiserror::Error;
 
+/// Number of board rows, numbered from White's home edge.
 pub const ROWS: u8 = 8;
+/// Number of board columns, numbered left to right from White's view.
 pub const COLS: u8 = 9;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+/// Side to move or own pieces in a match.
 pub enum Player {
+    /// Home zone is rows 0 through 2.
     White,
+    /// Home zone is rows 5 through 7.
     Black,
 }
 impl Player {
+    /// Returns the opposing player.
     pub fn opponent(self) -> Self {
         match self {
             Self::White => Self::Black,
@@ -30,38 +51,60 @@ impl Player {
         }
     }
 }
+/// Stable piece identifier within a match.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 pub struct PieceId(pub u32);
+/// Board coordinate. Row 0 is White's home edge; column 0 is the left file.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 pub struct Position {
+    /// Row in `0..ROWS`.
     pub row: u8,
+    /// Column in `0..COLS`.
     pub col: u8,
 }
 impl Position {
+    /// Constructs a coordinate if it lies within the board.
     pub fn new(row: u8, col: u8) -> Option<Self> {
         (row < ROWS && col < COLS).then_some(Self { row, col })
     }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+/// Rank or special identity of a game piece.
 pub enum Piece {
+    /// Five-star general, the highest officer rank.
     General5Star,
+    /// Four-star general.
     General4Star,
+    /// Three-star general.
     General3Star,
+    /// Two-star general.
     General2Star,
+    /// One-star general.
     General1Star,
+    /// Colonel.
     Colonel,
+    /// Lieutenant colonel.
     LtColonel,
+    /// Major.
     Major,
+    /// Captain.
     Captain,
+    /// First lieutenant.
     FirstLieutenant,
+    /// Second lieutenant.
     SecondLieutenant,
+    /// Sergeant.
     Sergeant,
+    /// Private; six are included in each roster.
     Private,
+    /// Spy; two are included in each roster.
     Spy,
+    /// Flag; losing it ends the match.
     Flag,
 }
 
-/// The exact piece multiset each player deploys, in the order used by setup UIs.
+/// Canonical 21-piece roster, including repeated pieces and setup order.
+/// Each player must deploy exactly this multiset.
 pub const ROSTER: [Piece; 21] = [
     Piece::General5Star,
     Piece::General4Star,
@@ -106,11 +149,17 @@ impl Piece {
     }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+/// Public result of a resolved challenge.
 pub enum ChallengeResult {
+    /// The attacker defeats and removes the defender.
     AttackerWins,
+    /// The defender defeats and removes the attacker.
     DefenderWins,
+    /// Both pieces are removed.
     BothEliminated,
 }
+/// Resolves a challenge using the classic rank, Spy, Private, and Flag rules.
+/// Game-ending consequences are applied by [`BoardState::move_piece`].
 pub fn resolve_challenge(attacker: Piece, defender: Piece) -> ChallengeResult {
     use ChallengeResult::*;
     use Piece::*;
@@ -131,56 +180,89 @@ pub fn resolve_challenge(attacker: Piece, defender: Piece) -> ChallengeResult {
     }
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
-/// Arbiter-side piece data. Serialize `BoardState::to_player_view` for clients instead.
+/// Complete arbiter-side piece data, including its true rank.
+/// Do not send this type to players; use [`BoardState::to_player_view`].
 pub struct PlacedPiece {
+    /// Stable identity within the match.
     pub id: PieceId,
+    /// Owner of the piece.
     pub owner: Player,
+    /// True rank, available only to the arbiter-side engine.
     pub piece: Piece,
+    /// Current board coordinate.
     pub position: Position,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "visibility", content = "piece", rename_all = "snake_case")]
+/// Piece identity as revealed to one player.
 pub enum MaskedPiece {
+    /// Rank visible to the viewing player.
     Visible(Piece),
+    /// Hidden opponent rank with an opaque ID for tracking.
     Hidden { id: PieceId },
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+/// One piece in a player-specific view.
 pub struct ViewPiece {
+    /// Stable opaque identity.
     pub id: PieceId,
+    /// Owner of the piece.
     pub owner: Player,
+    /// Current board coordinate.
     pub position: Position,
+    /// Visible rank or hidden marker, depending on ownership.
     pub piece: MaskedPiece,
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+/// One player's redacted snapshot of the board and public match state.
 pub struct PlayerView {
+    /// Data-shape version of this view.
     pub version: u16,
+    /// Player for whom this view was generated.
     pub viewer: Player,
+    /// Public lifecycle and turn state.
     pub state: ViewGameState,
+    /// Board pieces with opponent ranks masked.
     pub pieces: Vec<ViewPiece>,
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+/// Public match lifecycle and turn state visible to a player.
 pub enum ViewGameState {
+    /// Deployment has not completed.
     Setup,
     InProgress {
+        /// Player whose turn it is.
         turn: Player,
+        /// Player with an unanswered draw offer, if any.
         pending_draw: Option<Player>,
     },
+    /// Match has ended.
     Finished(GameOverReason),
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+/// Public terminal result of a match.
 pub enum GameOverReason {
+    /// A challenge captured a player's Flag.
     FlagCaptured { winner: Player },
+    /// A Flag reached the opponent's back rank and survived the grace rule.
     FlagReachedEnd { winner: Player },
+    /// The opponent accepted a draw offer.
     Draw,
 }
+/// Complete engine state, including private Flag-grace tracking.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum GameState {
+    /// Setup has not completed.
     Setup,
     InProgress {
+        /// Player who may make the next move.
         turn: Player,
+        /// Player with a currently unanswered draw offer.
         pending_draw: Option<Player>,
+        /// Owner of a Flag with its final challenge opportunity pending.
         flag_grace: Option<Player>,
     },
+    /// Match has ended.
     Finished(GameOverReason),
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -189,27 +271,41 @@ pub struct BoardState {
     state: GameState,
 }
 #[derive(Clone, Debug, Eq, PartialEq, Error)]
+/// Failure returned when setup or a game action violates the rules.
 pub enum GameError {
+    /// Deployment does not contain the exact required piece multiset.
     #[error("setup must contain exactly the prescribed roster for both players")]
     InvalidRoster,
+    /// A piece is out of bounds, outside its home zone, or shares a square/ID.
     #[error("piece is outside its owner's home zone or a square is occupied")]
     InvalidSetupPosition,
+    /// The requested action is unavailable in the current lifecycle state.
     #[error("game is not accepting this action")]
     InvalidState,
+    /// The moving piece does not belong to the active player.
     #[error("piece does not belong to the active player")]
     NotYourTurn,
+    /// The destination is not exactly one orthogonal square from the source.
     #[error("destination must be one orthogonal square away")]
     IllegalMove,
+    /// A friendly piece occupies the destination.
     #[error("destination is occupied by a friendly piece")]
     FriendlyOccupied,
+    /// No piece occupies the source square.
     #[error("no piece exists at the source square")]
     EmptySource,
+    /// No opponent offer is pending, or the offerer attempted to answer it.
     #[error("draw offer is absent or was made by the responding player")]
     InvalidDrawResponse,
+    /// The destination coordinate lies outside the board.
     #[error("destination is outside the board")]
     OutOfBounds,
 }
 impl BoardState {
+    /// Validates both full deployments and starts a match with `first` to move.
+    ///
+    /// Each side must deploy the exact [`ROSTER`] within its home zone. Squares
+    /// and piece IDs must be globally unique. Invalid setup returns [`GameError`].
     pub fn setup(placements: Vec<PlacedPiece>, first: Player) -> Result<Self, GameError> {
         for player in [Player::White, Player::Black] {
             let army: Vec<_> = placements
@@ -237,12 +333,17 @@ impl BoardState {
             },
         })
     }
+    /// Returns the current complete engine state.
     pub fn state(&self) -> &GameState {
         &self.state
     }
+    /// Iterates over remaining pieces, including their true ranks.
+    /// This is arbiter-side data and must not be exposed to a player.
     pub fn pieces(&self) -> impl Iterator<Item = &PlacedPiece> {
         self.pieces.values()
     }
+    /// Builds a player-specific view that hides every opponent rank.
+    /// Serialize this value for clients instead of the complete board.
     pub fn to_player_view(&self, viewer: Player) -> PlayerView {
         PlayerView {
             version: 1,
@@ -270,6 +371,11 @@ impl BoardState {
                 .collect(),
         }
     }
+    /// Applies one orthogonal move, resolves challenges, and advances the state.
+    ///
+    /// Returns `Some(result)` when the destination held an opponent piece.
+    /// Illegal actions return a [`GameError`]; successful Flag capture or
+    /// back-rank arrival can finish the match immediately.
     pub fn move_piece(
         &mut self,
         player: Player,
@@ -380,6 +486,7 @@ impl BoardState {
         };
         Ok(result)
     }
+    /// Offers a draw. An offer alone does not end the match.
     pub fn offer_draw(&mut self, player: Player) -> Result<(), GameError> {
         match &mut self.state {
             GameState::InProgress { pending_draw, .. } if pending_draw.is_none() => {
@@ -389,6 +496,9 @@ impl BoardState {
             _ => Err(GameError::InvalidState),
         }
     }
+    /// Accepts or rejects the pending draw offer as the recipient.
+    /// Acceptance ends the match; rejection clears the offer and restores the
+    /// offerer's turn. The offerer cannot answer their own offer.
     pub fn respond_draw(&mut self, player: Player, accept: bool) -> Result<(), GameError> {
         match self.state {
             GameState::InProgress {
@@ -416,6 +526,9 @@ impl BoardState {
     }
 }
 
+/// Validates a deployment against the exact roster and a player's home zone.
+///
+/// Layout is otherwise unrestricted. Coordinates must be in bounds and unique.
 pub fn validate_deployment(player: Player, pieces: &[(Piece, Position)]) -> Result<(), GameError> {
     if pieces.len() != 21 {
         return Err(GameError::InvalidRoster);
