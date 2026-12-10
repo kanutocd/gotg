@@ -81,6 +81,6 @@ jobs:
       - name: Install npm CLI with Trusted Publishing support
         run: npm install --global npm@11.5.1
 
-      - name: Publish package
+      - name: Stage package for publication
         working-directory: crates/gotg-web/npm
-        run: npm publish
+        run: npm stage publish
