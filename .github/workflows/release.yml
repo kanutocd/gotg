@@ -4,6 +4,17 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag to publish, for example v0.1.1"
+        required: true
+        type: string
+      packages:
+        description: "Comma-separated crate names to publish, in dependency order"
+        required: false
+        type: string
+        default: "gotg-core,gotg-assets,gotg-protocol,gotg-client,gotg-server,gotg-tui,gotg-desktop,gotg-web"
 
 permissions:
   contents: read
@@ -22,15 +33,19 @@ jobs:
     steps:
       - name: Check out tagged source
         uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
       - name: Verify release tag matches workspace version
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
           version="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "gotg-core") | .version')"
-          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
-            echo "Tag $GITHUB_REF_NAME does not match workspace version v$version"
+          if [ "$RELEASE_TAG" != "v$version" ]; then
+            echo "Tag $RELEASE_TAG does not match workspace version v$version"
             exit 1
           fi
 
@@ -45,13 +60,24 @@ jobs:
       - name: Publish crates
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+          REQUESTED_PACKAGES: ${{ inputs.packages }}
         run: |
           set -e
-          cargo publish --locked -p gotg-core
-          cargo publish --locked -p gotg-assets
-          cargo publish --locked -p gotg-protocol
-          cargo publish --locked -p gotg-client
-          cargo publish --locked -p gotg-server
-          cargo publish --locked -p gotg-tui
-          cargo publish --locked -p gotg-desktop
-          cargo publish --locked -p gotg-web
+          requested="$(printf '%s' "$REQUESTED_PACKAGES" | tr -d '[:space:]')"
+          release_order=(gotg-core gotg-assets gotg-protocol gotg-client gotg-server gotg-tui gotg-desktop gotg-web)
+
+          if [ -n "$requested" ]; then
+            IFS=, read -r -a selected <<< "$requested"
+            for package in "${selected[@]}"; do
+              case "$package" in
+                gotg-core|gotg-assets|gotg-protocol|gotg-client|gotg-server|gotg-tui|gotg-desktop|gotg-web) ;;
+                *) echo "Unknown crate in packages input: $package"; exit 1 ;;
+              esac
+            done
+          fi
+
+          for package in "${release_order[@]}"; do
+            if [ -z "$requested" ] || [[ ",$requested," == *",$package,"* ]]; then
+              cargo publish --locked -p "$package"
+            fi
+          done
