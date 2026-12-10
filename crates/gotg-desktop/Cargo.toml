@@ -3,6 +3,8 @@ name              = "gotg-desktop"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Desktop interface for Game of the Generals."
+repository.workspace = true
 
 [dependencies]
 egui_extras             = { version = "0.38", default-features = false, features = ["svg"] }

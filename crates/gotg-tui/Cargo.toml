@@ -3,6 +3,8 @@ name              = "gotg-tui"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Terminal interface for Game of the Generals."
+repository.workspace = true
 
 [dependencies]
 gotg-client.workspace = true

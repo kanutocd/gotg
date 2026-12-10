@@ -3,6 +3,8 @@ name              = "gotg-server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Authoritative multiplayer server for Game of the Generals."
+repository.workspace = true
 
 [dependencies]
 gotg-core.workspace = true

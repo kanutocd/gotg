@@ -3,6 +3,8 @@ name              = "gotg-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Core rules and game state for Game of the Generals."
+repository.workspace = true
 
 [dependencies]
 serde.workspace     = true

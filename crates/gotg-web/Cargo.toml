@@ -3,6 +3,8 @@ name              = "gotg-web"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "WebAssembly bindings for Game of the Generals."
+repository.workspace = true
 
 [lib]
 crate-type = ["cdylib", "rlib"]

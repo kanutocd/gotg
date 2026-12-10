@@ -3,6 +3,8 @@ name              = "gotg-client"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Shared client setup and session APIs for Game of the Generals."
+repository.workspace = true
 
 [dependencies]
 gotg-core.workspace     = true
