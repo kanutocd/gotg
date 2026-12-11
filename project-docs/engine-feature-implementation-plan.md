@@ -70,9 +70,16 @@ Before implementation, settle and document these decisions:
 - The first persistence deliverable is an importable/exportable match archive. Durable `RoomManager` recovery, credential persistence, and deployment of a database are separate server work.
 - Adding resignation changes protocol behavior. Coordinate server and client releases and use a protocol version bump if old clients cannot safely decode the new terminal reason or command. Do not silently change version 1 semantics.
 
-Resolve these open decisions before starting the dependent slice:
+### D1 — Transition API (resolved)
 
-- **D1 — Transition API:** choose the final names and shape for the canonical action and transition result; preserve current method wrappers unless a reviewed breaking change is necessary.
+Use `GameAction` as the canonical core action enum, with `Move { player, from, to }`, `OfferDraw { player }`, `RespondDraw { player, accept }`, and `Resign { player }` variants. This is a domain/history type, not a `gotg-protocol` wire command; protocol messages remain separately versioned.
+
+Add `BoardState::apply_action(GameAction) -> Result<GameTransition, GameError>`. `GameTransition` records the accepted action, an optional public `ChallengeResult`, removed opaque `PieceId`s, and an optional `GameOverReason`. It contains no `Piece` values or hidden ranks. The `GameOverReason::Resigned { player }` variant identifies the player who resigned; the winner is `player.opponent()`.
+
+Keep the existing `move_piece`, `offer_draw`, and `respond_draw` signatures as compatibility wrappers over `apply_action`. `move_piece` continues returning only the optional challenge result, while the draw wrappers continue returning `Result<(), GameError>`. All validation and mutation live in the canonical action path.
+
+### Remaining open decisions
+
 - **D2 — Wire compatibility:** decide the protocol version and minimum compatible server/client versions for resignation.
 - **D3 — Frontend scope:** name which reference client(s), if any, will expose a resignation control. Protocol/core support does not require every client to expose the same UI.
 - **D4 — Archive format:** select the serialized codec and define whether unknown archive/rules versions are rejected or migrated. Keep archive format and protocol versions independent.
@@ -81,7 +88,7 @@ Resolve these open decisions before starting the dependent slice:
 
 ## Phase 1: Add a unified action model and resignation
 
-**Dependencies:** Resolve D1 before implementation. P1-S2 depends on P1-S1; P1-S3 depends on P1-S2 and D3.
+**Dependencies:** D1 is resolved. P1-S2 depends on P1-S1; P1-S3 depends on P1-S2 and D3.
 
 ### Core API
 
@@ -251,7 +258,6 @@ Use a seeded RNG in tests (for example `rand::rngs::StdRng` with `SeedableRng`) 
 
 ## Risks and open decisions
 
-- **D1, action API:** settle the canonical action/result names and shape before P1-S1.
 - **D2, protocol compatibility:** settle the protocol version and supported client/server matrix before P1-S2.
 - **D3, client selection:** choose which reference client(s) receive resignation controls before P1-S3; feature parity is not assumed.
 - **D4, archive compatibility:** choose codec and reject/migrate policy for unknown archive/rules versions before P3-S1.
