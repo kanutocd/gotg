@@ -1396,6 +1396,18 @@ mod tests {
             })
             .expect("resignation is legal");
         assert_eq!(resigned.record().replay(), Ok(resigned.board().clone()));
+
+        let mut action_after_end = resigned.record().clone();
+        action_after_end.actions.push(GameAction::Resign {
+            player: Player::White,
+        });
+        assert_eq!(
+            action_after_end.replay(),
+            Err(ReplayError::InvalidAction {
+                index: 1,
+                source: GameError::InvalidState,
+            })
+        );
     }
 
     #[test]
