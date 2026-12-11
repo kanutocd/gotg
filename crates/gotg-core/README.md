@@ -38,5 +38,18 @@ returns a `GameError` when an action is invalid.
 it to a player. Use `BoardState::to_player_view(viewer)` to produce a view that
 shows the viewer's ranks and masks the opponent's ranks.
 
+## Private game archives
+
+`GameArchive` stores the complete initial deployments and accepted action log
+in a versioned JSON envelope. Archives reveal hidden ranks and must be treated
+as private game data; do not send them to players or publish them. Use
+`GameRecord::public_history` for a player-specific, redacted history.
+
+Restore only through `GameArchive::restore`. It checks the archive and rules
+versions, validates both deployments, and replays the complete action log before
+returning a `GameRecorder`. The current board and subsequent record position are
+derived from the validated actions; the archive never stores or trusts a
+serialized `BoardState`.
+
 See the generated [API documentation](https://docs.rs/gotg-core) for the full
 rule and type reference.
