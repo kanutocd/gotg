@@ -179,7 +179,7 @@ pub fn resolve_challenge(attacker: Piece, defender: Piece) -> ChallengeResult {
         },
     }
 }
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 /// Complete arbiter-side piece data, including its true rank.
 /// Do not send this type to players; use [`BoardState::to_player_view`].
 pub struct PlacedPiece {
@@ -322,6 +322,106 @@ pub struct BoardState {
     pieces: BTreeMap<PieceId, PlacedPiece>,
     state: GameState,
 }
+
+/// Current version of the authoritative accepted-action record format.
+pub const GAME_RECORD_FORMAT_VERSION: u16 = 1;
+/// Current classic rules version understood by the engine.
+pub const GAME_RULES_VERSION: u16 = 1;
+
+/// Private authoritative match record suitable for replay and trusted storage.
+///
+/// Records include the complete initial deployments, including hidden ranks.
+/// Do not send them to players or expose them as protocol events. Player
+/// history must be produced as a separate redacted projection.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct GameRecord {
+    format_version: u16,
+    rules_version: u16,
+    initial_pieces: Vec<PlacedPiece>,
+    first_player: Player,
+    actions: Vec<GameAction>,
+}
+
+impl GameRecord {
+    /// Creates an empty record after validating the complete initial setup.
+    pub fn new(initial_pieces: Vec<PlacedPiece>, first_player: Player) -> Result<Self, GameError> {
+        BoardState::setup(initial_pieces.clone(), first_player)?;
+        Ok(Self {
+            format_version: GAME_RECORD_FORMAT_VERSION,
+            rules_version: GAME_RULES_VERSION,
+            initial_pieces,
+            first_player,
+            actions: Vec::new(),
+        })
+    }
+
+    /// Returns the record format version.
+    pub fn format_version(&self) -> u16 {
+        self.format_version
+    }
+
+    /// Returns the game rules version used by this match.
+    pub fn rules_version(&self) -> u16 {
+        self.rules_version
+    }
+
+    /// Returns the complete private initial deployments.
+    pub fn initial_pieces(&self) -> &[PlacedPiece] {
+        &self.initial_pieces
+    }
+
+    /// Returns which player took the first turn.
+    pub fn first_player(&self) -> Player {
+        self.first_player
+    }
+
+    /// Returns accepted actions in order.
+    pub fn actions(&self) -> &[GameAction] {
+        &self.actions
+    }
+}
+
+/// Live authoritative board paired with its accepted-action record.
+///
+/// Apply actions through this type when replay history must remain complete.
+/// Rejected actions leave both the board and record unchanged.
+pub struct GameRecorder {
+    board: BoardState,
+    record: GameRecord,
+}
+
+impl GameRecorder {
+    /// Creates a recorder after validating both complete deployments.
+    pub fn new(initial_pieces: Vec<PlacedPiece>, first_player: Player) -> Result<Self, GameError> {
+        let board = BoardState::setup(initial_pieces.clone(), first_player)?;
+        let record = GameRecord {
+            format_version: GAME_RECORD_FORMAT_VERSION,
+            rules_version: GAME_RULES_VERSION,
+            initial_pieces,
+            first_player,
+            actions: Vec::new(),
+        };
+        Ok(Self { board, record })
+    }
+
+    /// Applies an action and appends it only if the core accepts it.
+    pub fn apply_action(&mut self, action: GameAction) -> Result<GameTransition, GameError> {
+        let transition = self.board.apply_action(action)?;
+        self.record.actions.push(transition.action.clone());
+        Ok(transition)
+    }
+
+    /// Returns the current authoritative board.
+    pub fn board(&self) -> &BoardState {
+        &self.board
+    }
+
+    /// Returns the private record accumulated so far.
+    pub fn record(&self) -> &GameRecord {
+        &self.record
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Error)]
 /// Failure returned when setup or a game action violates the rules.
 pub enum GameError {
@@ -990,6 +1090,65 @@ mod tests {
             }),
             Err(GameError::InvalidState)
         );
+    }
+
+    #[test]
+    fn recorder_appends_only_actions_accepted_by_the_core() {
+        let mut recorder =
+            GameRecorder::new(full_setup(), Player::White).expect("valid setup starts a recorder");
+        assert_eq!(
+            recorder.record().format_version(),
+            GAME_RECORD_FORMAT_VERSION
+        );
+        assert_eq!(recorder.record().rules_version(), GAME_RULES_VERSION);
+        assert_eq!(recorder.record().first_player(), Player::White);
+        assert_eq!(recorder.record().initial_pieces().len(), 42);
+        assert!(recorder.record().actions().is_empty());
+
+        let (from, to) = recorder
+            .board()
+            .pieces()
+            .filter(|piece| piece.owner == Player::White)
+            .find_map(|piece| {
+                [
+                    Position::new(piece.position.row.saturating_sub(1), piece.position.col),
+                    Position::new(piece.position.row + 1, piece.position.col),
+                    Position::new(piece.position.row, piece.position.col.saturating_sub(1)),
+                    Position::new(piece.position.row, piece.position.col + 1),
+                ]
+                .into_iter()
+                .flatten()
+                .find(|destination| {
+                    !recorder
+                        .board()
+                        .pieces()
+                        .any(|other| other.position == *destination)
+                })
+                .map(|destination| (piece.position, destination))
+            })
+            .expect("starting army has an available adjacent square");
+        let action = GameAction::Move {
+            player: Player::White,
+            from,
+            to,
+        };
+        let transition = recorder
+            .apply_action(action.clone())
+            .expect("valid action is accepted");
+        assert_eq!(transition.action, action);
+        assert_eq!(recorder.record().actions(), &[action]);
+
+        let board_before_rejection = recorder.board().clone();
+        assert_eq!(
+            recorder.apply_action(GameAction::Move {
+                player: Player::White,
+                from,
+                to,
+            }),
+            Err(GameError::NotYourTurn)
+        );
+        assert_eq!(recorder.board(), &board_before_rejection);
+        assert_eq!(recorder.record().actions().len(), 1);
     }
 
     #[test]
