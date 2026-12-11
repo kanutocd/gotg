@@ -17,15 +17,14 @@
 //! ```
 
 use gotg_core::{
-    BoardState, ChallengeResult, GameError, GameState, Piece, PieceId, PlacedPiece, Player,
-    PlayerView, Position, ViewGameState, ROSTER,
+    BoardState, ChallengeResult, GameAction, GameError, GameState, Piece, PieceId, PlacedPiece,
+    Player, PlayerView, Position, ViewGameState, ROSTER,
 };
 use gotg_protocol::{
     ClientCommand, ClientMessage, DeploymentPiece, ServerEvent, ServerMessage, PROTOCOL_VERSION,
 };
 use rand::seq::SliceRandom;
 use rand::thread_rng;
-use std::collections::BTreeSet;
 #[cfg(not(target_arch = "wasm32"))]
 use std::io::{Read, Write};
 #[cfg(not(target_arch = "wasm32"))]
@@ -576,24 +575,23 @@ impl ClientSession {
         match &mut self.kind {
             SessionKind::HotSeat { board } => {
                 let actor = local_actor(board.state()).ok_or(ClientError::Finished)?;
-                let before: BTreeSet<_> = board.pieces().map(|piece| piece.id).collect();
-                let challenge = match command {
-                    ClientCommand::Move { from, to } => board.move_piece(actor, from, to)?,
-                    ClientCommand::OfferDraw => {
-                        board.offer_draw(actor)?;
-                        None
-                    }
-                    ClientCommand::RespondDraw { accept } => {
-                        board.respond_draw(actor, accept)?;
-                        None
-                    }
+                let action = match command {
+                    ClientCommand::Move { from, to } => GameAction::Move {
+                        player: actor,
+                        from,
+                        to,
+                    },
+                    ClientCommand::OfferDraw => GameAction::OfferDraw { player: actor },
+                    ClientCommand::RespondDraw { accept } => GameAction::RespondDraw {
+                        player: actor,
+                        accept,
+                    },
+                    ClientCommand::Resign => GameAction::Resign { player: actor },
                     ClientCommand::Deploy { .. } => return Err(ClientError::WrongMode),
                 };
-                let removed: Vec<_> = before
-                    .difference(&board.pieces().map(|piece| piece.id).collect())
-                    .copied()
-                    .collect();
-                self.last_challenge = challenge.map(|result| (result, removed));
+                let transition = board.apply_action(action)?;
+                let challenge = transition.challenge;
+                self.last_challenge = challenge.map(|result| (result, transition.removed));
                 let viewer = local_actor(board.state()).unwrap_or(actor);
                 self.view = Some(board.to_player_view(viewer));
                 self.status = match board.state() {
@@ -682,6 +680,8 @@ impl ClientSession {
                     ..
                 },
             ) if *offerer != player => Ok(()),
+            (ClientCommand::Resign, ViewGameState::InProgress { .. }) => Ok(()),
+            (_, ViewGameState::Finished(_)) => Err(ClientError::Finished),
             _ => Err(ClientError::NotActive),
         }
     }
@@ -797,6 +797,71 @@ mod tests {
             .dispatch(ClientCommand::RespondDraw { accept: false })
             .expect("reject draw");
         assert_eq!(session.displayed_player(), Some(Player::White));
+    }
+
+    #[test]
+    fn hotseat_resignation_finishes_the_match_with_a_public_result() {
+        let mut session = ClientSession::hot_seat(
+            deployment(Player::White),
+            deployment(Player::Black),
+            Player::White,
+        )
+        .expect("valid setup");
+        session
+            .dispatch(ClientCommand::Resign)
+            .expect("resign from hot-seat");
+
+        assert_eq!(session.status(), ClientStatus::Finished);
+        assert_eq!(
+            session.view().map(|view| &view.state),
+            Some(&ViewGameState::Finished(
+                gotg_core::GameOverReason::Resigned {
+                    player: Player::White
+                }
+            ))
+        );
+        assert!(session.dispatch(ClientCommand::Resign).is_err());
+    }
+
+    #[test]
+    fn network_resignation_is_allowed_during_any_active_turn() {
+        let mut session = ClientSession::network(Player::Black);
+        let board = BoardState::setup(
+            deployment(Player::White)
+                .into_iter()
+                .chain(deployment(Player::Black))
+                .enumerate()
+                .map(|(index, item)| PlacedPiece {
+                    id: PieceId(index as u32),
+                    owner: if index < 21 {
+                        Player::White
+                    } else {
+                        Player::Black
+                    },
+                    piece: item.piece,
+                    position: item.position,
+                })
+                .collect(),
+            Player::White,
+        )
+        .expect("valid setup");
+        session
+            .receive(ServerMessage::new(ServerEvent::View {
+                view: board.to_player_view(Player::Black),
+            }))
+            .expect("receive active view");
+
+        let outcome = session
+            .dispatch(ClientCommand::Resign)
+            .expect("off-turn player may resign");
+        assert_eq!(
+            outcome.outgoing.as_ref().map(|message| message.version),
+            Some(2)
+        );
+        assert_eq!(
+            outcome.outgoing.map(|message| message.command),
+            Some(ClientCommand::Resign)
+        );
     }
 
     #[test]

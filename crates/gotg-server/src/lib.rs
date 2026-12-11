@@ -1,4 +1,6 @@
-use gotg_core::{validate_deployment, BoardState, GameError, PieceId, PlacedPiece, Player};
+use gotg_core::{
+    validate_deployment, BoardState, GameAction, GameError, PieceId, PlacedPiece, Player,
+};
 use gotg_protocol::{
     ClientCommand, ClientMessage, CreateRoomRequest, DeploymentPiece, RoomCredentials, ServerEvent,
     PROTOCOL_VERSION,
@@ -263,34 +265,30 @@ impl RoomManager {
                         "both players must deploy before play".into(),
                     ));
                 };
-                let before: BTreeSet<_> = board.pieces().map(|piece| piece.id).collect();
-                let challenge = match command {
-                    ClientCommand::Move { from, to } => board.move_piece(player, from, to),
-                    ClientCommand::OfferDraw => board.offer_draw(player).map(|()| None),
+                let action = match command {
+                    ClientCommand::Move { from, to } => GameAction::Move { player, from, to },
+                    ClientCommand::OfferDraw => GameAction::OfferDraw { player },
                     ClientCommand::RespondDraw { accept } => {
-                        board.respond_draw(player, accept).map(|()| None)
+                        GameAction::RespondDraw { player, accept }
                     }
+                    ClientCommand::Resign => GameAction::Resign { player },
                     ClientCommand::Deploy { .. } => {
                         return Ok(error_for(player, "deployment is already handled".into()));
                     }
                 };
-                let result = match challenge {
-                    Ok(result) => result,
+                let transition = match board.apply_action(action) {
+                    Ok(transition) => transition,
                     Err(error) => return Ok(error_for(player, error.to_string())),
                 };
-                let removed: Vec<_> = before
-                    .difference(&board.pieces().map(|piece| piece.id).collect())
-                    .copied()
-                    .collect();
                 let mut messages = [Some(Vec::new()), Some(Vec::new())];
                 for recipient in [Player::White, Player::Black] {
                     let events = messages[index(recipient)]
                         .as_mut()
                         .ok_or(RoomError::NotFound)?;
-                    if let Some(result) = result {
+                    if let Some(result) = transition.challenge {
                         events.push(ServerEvent::ChallengeResolved {
                             result,
-                            removed: removed.clone(),
+                            removed: transition.removed.clone(),
                         });
                     }
                     events.push(ServerEvent::View {
@@ -548,6 +546,88 @@ mod tests {
             Err(RoomError::InvalidToken)
         ));
         assert!(reconnect_events.try_recv().is_err());
+    }
+
+    #[test]
+    fn authenticated_player_can_resign_and_both_views_receive_public_result() {
+        let mut manager = RoomManager::default();
+        let white = manager
+            .create(CreateRoomRequest {
+                version: PROTOCOL_VERSION,
+                first_player: Player::White,
+            })
+            .expect("create room");
+        let black = manager.join(&white.room_code).expect("join room");
+        let (white_sender, mut white_events) = channel(64);
+        let (black_sender, mut black_events) = channel(64);
+        let (white_player, white_generation, _) = manager
+            .connect(&white.room_code, &white.reconnect_token, white_sender)
+            .expect("connect white");
+        let (black_player, black_generation, _) = manager
+            .connect(&black.room_code, &black.reconnect_token, black_sender)
+            .expect("connect black");
+
+        for (player, generation) in [
+            (white_player, white_generation),
+            (black_player, black_generation),
+        ] {
+            let events = manager
+                .submit(
+                    &white.room_code,
+                    player,
+                    generation,
+                    message(ClientCommand::Deploy {
+                        pieces: deployment(player),
+                    }),
+                )
+                .expect("deploy army");
+            manager.send_events(&white.room_code, events);
+            if player == Player::White {
+                assert!(matches!(
+                    white_events.try_recv().expect("white setup event"),
+                    ServerEvent::WaitingForOpponent
+                ));
+            }
+        }
+        assert!(matches!(
+            black_events.try_recv().expect("black deployment prompt"),
+            ServerEvent::DeploymentRequired
+        ));
+        assert!(matches!(
+            white_events.try_recv().expect("white initial view"),
+            ServerEvent::View { .. }
+        ));
+        assert!(matches!(
+            black_events.try_recv().expect("black initial view"),
+            ServerEvent::View { .. }
+        ));
+
+        let events = manager
+            .submit(
+                &white.room_code,
+                black_player,
+                black_generation,
+                message(ClientCommand::Resign),
+            )
+            .expect("resign out of turn");
+        manager.send_events(&white.room_code, events);
+
+        for (receiver, viewer) in [
+            (&mut white_events, Player::White),
+            (&mut black_events, Player::Black),
+        ] {
+            assert!(matches!(
+                receiver.try_recv().expect("terminal player view"),
+                ServerEvent::View { view }
+                    if view.viewer == viewer
+                        && view.state == gotg_protocol::ViewGameState::Finished(
+                            gotg_core::GameOverReason::Resigned { player: Player::Black }
+                        )
+                        && view.pieces.iter()
+                            .filter(|piece| piece.owner != viewer)
+                            .all(|piece| matches!(piece.piece, gotg_core::MaskedPiece::Hidden { .. }))
+            ));
+        }
     }
 
     #[test]

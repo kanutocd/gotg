@@ -25,14 +25,16 @@
 //! ```
 
 pub use gotg_core::{
-    ChallengeResult, MaskedPiece, Piece, PieceId, Player, PlayerView, Position, ViewGameState,
-    ViewPiece, ROSTER,
+    ChallengeResult, GameOverReason, MaskedPiece, Piece, PieceId, Player, PlayerView, Position,
+    ViewGameState, ViewPiece, ROSTER,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 /// Current version used by client and server message envelopes.
-pub const PROTOCOL_VERSION: u16 = 1;
+///
+/// Version 2 adds the resignation command and its public terminal result.
+pub const PROTOCOL_VERSION: u16 = 2;
 /// One piece and its destination in a player's submitted deployment.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct DeploymentPiece {
@@ -52,7 +54,7 @@ pub struct CreateRoomRequest {
 /// Credentials returned after creating or joining a room.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RoomCredentials {
-    /// Protocol version negotiated for this room.
+    /// Exact protocol version used by this room; versions are not negotiated.
     pub version: u16,
     /// Short room identifier shared with the opponent.
     pub room_code: String,
@@ -81,6 +83,8 @@ pub enum ClientCommand {
     OfferDraw,
     /// Answer the opponent's pending draw offer.
     RespondDraw { accept: bool },
+    /// Resign from the in-progress match.
+    Resign,
 }
 /// Versioned client-to-server command envelope.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -217,9 +221,39 @@ mod tests {
             message
         );
         assert!(matches!(
-            ClientMessage::decode(r#"{"version":999,"command":{"type":"offer_draw"}}"#),
-            Err(ProtocolError::UnsupportedVersion(999))
+            ClientMessage::decode(r#"{"version":1,"command":{"type":"offer_draw"}}"#),
+            Err(ProtocolError::UnsupportedVersion(1))
         ));
+    }
+
+    #[test]
+    fn resignation_command_and_terminal_reason_round_trip_in_protocol_v2() {
+        let command = ClientMessage {
+            version: PROTOCOL_VERSION,
+            command: ClientCommand::Resign,
+        };
+        let encoded = serde_json::to_string(&command).expect("serialize resignation");
+        assert_eq!(
+            ClientMessage::decode(&encoded).expect("decode resignation"),
+            command
+        );
+
+        let terminal = ServerMessage::new(ServerEvent::View {
+            view: PlayerView {
+                version: 1,
+                viewer: Player::White,
+                state: ViewGameState::Finished(GameOverReason::Resigned {
+                    player: Player::Black,
+                }),
+                pieces: Vec::new(),
+            },
+        });
+        let encoded = serde_json::to_string(&terminal).expect("serialize terminal view");
+        assert!(encoded.contains(r#""Resigned""#));
+        assert_eq!(
+            serde_json::from_str::<ServerMessage>(&encoded).expect("decode terminal view"),
+            terminal
+        );
     }
 
     #[test]

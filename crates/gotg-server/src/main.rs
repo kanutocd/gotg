@@ -246,6 +246,7 @@ fn command_name(command: &gotg_protocol::ClientCommand) -> &'static str {
         gotg_protocol::ClientCommand::Move { .. } => "move",
         gotg_protocol::ClientCommand::OfferDraw => "offer_draw",
         gotg_protocol::ClientCommand::RespondDraw { .. } => "respond_draw",
+        gotg_protocol::ClientCommand::Resign => "resign",
     }
 }
 

@@ -10,7 +10,7 @@ Add replay and validated archives, resignation, engine-derived legal-action guid
 
 This plan turns the recommendations in [GotG Engine Feature Recommendations](engine-feature-recommendations.md) into sequenced, reviewable work. It is based on the current crate boundaries: `gotg-core` owns authoritative rules and full board state, `gotg-protocol` owns network messages, `gotg-server` arbitrates network matches, and `gotg-client` supplies shared client behavior.
 
-## Current codebase baseline (MVP 1)
+## Current codebase baseline (MVP 1 plus Phase 1 progress)
 
 This is the same MVP 1 baseline described in [the project architecture](architecture.md). Its TUI, desktop, and browser applications are reference implementations that may evolve independently; this plan does not assume equal features or support levels.
 
@@ -18,7 +18,8 @@ This is the same MVP 1 baseline described in [the project architecture](architec
 - `BoardState::move_piece` validates and applies moves, resolves challenges, advances turns, and handles Flag victory.
 - Draw offers and acceptance are represented by `offer_draw` and `respond_draw`.
 - `BoardState::to_player_view` redacts opponent ranks. `BoardState` itself is not serialized.
-- `gotg-protocol` currently uses protocol version 1. Commands cover deployment, moves, and draws. Server events deliver challenge outcomes and player views.
+- `gotg-protocol` currently uses protocol version 2. Commands cover deployment, moves, draws, and resignation. Server events deliver challenge outcomes and player views; resignation is represented in the public terminal game state.
+- `gotg-core` now has the canonical `GameAction`/`GameTransition` API and supports resignation. Existing move and draw methods delegate through the canonical action path.
 - `gotg-server::RoomManager` keeps live rooms in memory. Reconnect tokens and board state are held in the room object; there is no durable room storage.
 - `gotg-client::is_legal_move_destination` provides view-based UI guidance. `randomize_deployment` uses the platform RNG and has no reproducible RNG-taking entry point.
 
@@ -282,5 +283,8 @@ Use a seeded RNG in tests (for example `rand::rngs::StdRng` with `SeedableRng`) 
 ## Status updates
 
 - Keep this plan marked **PROPOSED — OUTSIDE MVP 1** until work begins; track each slice ID as not started, in progress, or complete.
+- **P1-S1 complete:** added the canonical core action/transition API and resignation with compatibility wrappers.
+- **P1-S2 complete:** added protocol v2 resignation, authoritative server handling, and shared client dispatch.
+- **P1-S3 not started:** current reference-client controls remain to be implemented.
 - Mark a feature implemented only after code and completion checks have been verified.
 - Update the architecture only if delivered changes alter durable system boundaries or decisions. Do not add links from the architecture to this plan.
