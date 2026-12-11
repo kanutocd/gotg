@@ -70,9 +70,9 @@ Out of scope for the current architecture are durable room storage, an AI oppone
 
 | Crate or component | Responsibility | Main dependencies |
 | --- | --- | --- |
-| `gotg-core` | Piece and board types, roster and deployment validation, combat, state transitions, and player-view redaction. | Serde, `thiserror`; no I/O. |
-| `gotg-protocol` | Versioned JSON client/server messages and protocol errors; re-exports domain view types. | `gotg-core`, Serde, `serde_json`. |
-| `gotg-client` | Shared setup and session model, client configuration, native transport support, random deployment, and player-view interaction guidance. | `gotg-core`, `gotg-protocol`. |
+| `gotg-core` | Piece and board types, roster and deployment validation, combat, canonical action transitions including resignation, and player-view redaction. | Serde, `thiserror`; no I/O. |
+| `gotg-protocol` | Version 2 JSON client/server messages, including resignation, and protocol errors; re-exports domain view types. | `gotg-core`, Serde, `serde_json`. |
+| `gotg-client` | Shared setup and session model, including local and network resignation dispatch, client configuration, native transport support, random deployment, and player-view interaction guidance. | `gotg-core`, `gotg-protocol`. |
 | `gotg-server` | Room creation/joining, reconnect credentials, WebSocket transport, authoritative command processing, and per-player event delivery. | `gotg-core`, `gotg-protocol`, Axum, Tokio. |
 | `gotg-tui` | Terminal rendering, keyboard/mouse controls, hot-seat handoff, and network client flow. | `gotg-client`, `gotg-core`, `gotg-protocol`, Ratatui, Crossterm. |
 | `gotg-desktop` | Native egui interface and piece-art rendering for hot-seat and network play. | `gotg-client`, `gotg-protocol`, `gotg-assets`, eframe. |
@@ -113,7 +113,7 @@ The core API exposes `BoardState::pieces()` as arbiter-side data. Its callers mu
 1. The frontend records each player's deployment using shared setup helpers.
 2. `ClientSession::hot_seat` converts both deployments to core placements and calls `BoardState::setup` for full validation.
 3. The session exposes the first player's redacted view.
-4. A command is applied to the private board through `gotg-core`; the session creates a view for the next active player.
+4. A `ClientCommand` is translated to a core `GameAction` and applied through `BoardState::apply_action`; the session creates a view for the next active player. Resignation ends the match immediately without revealing the opponent's ranks.
 5. The frontend masks the board during handoff, then renders only the next player's view.
 
 ### Server-hosted match
@@ -121,7 +121,7 @@ The core API exposes `BoardState::pieces()` as arbiter-side data. Its callers mu
 1. A client creates a room through `POST /rooms`, or joins through `POST /rooms/{code}/join`; the server returns the assigned side and reconnect token.
 2. The client connects to `/rooms/{code}/ws` with that token and submits a complete private deployment.
 3. `RoomManager` validates each army. When both arrive, the server assigns piece IDs, creates `BoardState`, and sends a player-specific view to each connected player.
-4. On each command, the server validates the protocol version and applies the action for the authenticated player using the core.
+4. On each command, the server validates protocol version 2 and applies the action for the authenticated player using `BoardState::apply_action`. Either player can resign regardless of turn; the server rejects actions after the match ends.
 5. If a challenge occurs, the server sends its result and removed opaque IDs, then sends each player a newly generated view.
 6. Reconnect uses the room and token while the in-memory room still exists. Process restart loses current room state.
 
@@ -163,7 +163,7 @@ The board is 8 rows by 9 columns. Rows are numbered from White's home edge and c
 
 ### Protocol and configuration
 
-`gotg-protocol` wraps JSON messages with a numeric protocol version. Clients and server must agree on supported versions. Shared client configuration accepts environment values and applicable command-line options; server bind address, CORS origins, and verbose logging use server-specific environment variables and options.
+`gotg-protocol` wraps JSON messages with a numeric protocol version. Current clients and server use version 2, which adds resignation; version negotiation is not supported, so peers must use the same version. Shared client configuration accepts environment values and applicable command-line options; server bind address, CORS origins, and verbose logging use server-specific environment variables and options.
 
 ### Errors and observability
 
