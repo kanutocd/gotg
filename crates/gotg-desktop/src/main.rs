@@ -26,6 +26,7 @@ struct GameApp {
     session: Option<ClientSession>,
     selected: Option<Position>,
     drag_from: Option<Position>,
+    confirm_resignation: bool,
     notice: String,
     textures: BTreeMap<(Player, Piece), TextureHandle>,
     config: ClientConfig,
@@ -62,6 +63,7 @@ impl GameApp {
             session: None,
             selected: None,
             drag_from: None,
+            confirm_resignation: false,
             notice: "Choose who moves first, then deploy your army.".into(),
             textures,
             room_code_input: config.room_code.clone().unwrap_or_default(),
@@ -611,6 +613,20 @@ impl eframe::App for GameApp {
                                                 });
                                             } else if ui.button("Offer draw").clicked() {
                                                 self.command(ClientCommand::OfferDraw);
+                                            }
+                                            if self.confirm_resignation {
+                                                ui.label("Resign from this match?");
+                                                ui.horizontal(|ui| {
+                                                    if ui.button("Confirm resignation").clicked() {
+                                                        self.confirm_resignation = false;
+                                                        self.command(ClientCommand::Resign);
+                                                    }
+                                                    if ui.button("Keep playing").clicked() {
+                                                        self.confirm_resignation = false;
+                                                    }
+                                                });
+                                            } else if ui.button("Resign").clicked() {
+                                                self.confirm_resignation = true;
                                             }
                                         }
                                         ViewGameState::Finished(reason) => {

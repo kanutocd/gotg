@@ -41,6 +41,7 @@ struct App {
     cursor: Position,
     selected: Option<Position>,
     drag_from: Option<Position>,
+    confirm_resignation: bool,
     notice: String,
     network: Option<gotg_client::NetworkConnection>,
     network_player: Option<Player>,
@@ -57,6 +58,7 @@ impl App {
             cursor: Position { row: 1, col: 4 },
             selected: None,
             drag_from: None,
+            confirm_resignation: false,
             notice: "Choose who moves first with ←/→ or scroll, then press Enter.".into(),
             network: None,
             network_player: None,
@@ -66,7 +68,24 @@ impl App {
     }
 
     fn handle(&mut self, key: KeyCode) -> bool {
-        if key == KeyCode::Char('q') || key == KeyCode::Esc {
+        if key == KeyCode::Char('q') {
+            return false;
+        }
+        if self.confirm_resignation {
+            match key {
+                KeyCode::Char('y') | KeyCode::Enter => {
+                    self.confirm_resignation = false;
+                    self.send_command(ClientCommand::Resign);
+                }
+                KeyCode::Char('n') | KeyCode::Esc => {
+                    self.confirm_resignation = false;
+                    self.notice = "Resignation cancelled.".into();
+                }
+                _ => {}
+            }
+            return true;
+        }
+        if key == KeyCode::Esc {
             return false;
         }
         match self.screen {
@@ -134,6 +153,9 @@ impl App {
     }
 
     fn handle_mouse(&mut self, mouse: MouseEvent, area: Rect) -> bool {
+        if self.confirm_resignation {
+            return true;
+        }
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
                 if matches!(self.screen, Screen::Deploy(_) | Screen::Playing) {
@@ -351,6 +373,10 @@ impl App {
             KeyCode::Char('d') => self.send_command(ClientCommand::OfferDraw),
             KeyCode::Char('y') => self.send_command(ClientCommand::RespondDraw { accept: true }),
             KeyCode::Char('n') => self.send_command(ClientCommand::RespondDraw { accept: false }),
+            KeyCode::Char('r') => {
+                self.confirm_resignation = true;
+                self.notice = "Resign from this match? Press y to confirm or n to cancel.".into();
+            }
             KeyCode::Enter => {
                 if let Some(from) = self.selected {
                     let to = self.cursor;
@@ -603,14 +629,14 @@ fn draw_game(frame: &mut Frame<'_>, app: &App, area: ratatui::layout::Rect) {
         ),
         split[0],
     );
-    let status = match &view.state {
+    let mut status = match &view.state {
         ViewGameState::InProgress { turn, pending_draw } => format!(
             "Turn\n\n{turn:?}\n\nYou see as\n\n{:?}\n\n{}{}",
             view.viewer,
             if pending_draw.is_some() {
-                "Draw offered\n\ny accept  n reject"
+                "Draw offered\n\ny accept  n reject\nr resign"
             } else {
-                "d offer draw"
+                "d offer draw  r resign"
             },
             if app.selected.is_some() {
                 "\n\nPiece selected"
@@ -621,6 +647,9 @@ fn draw_game(frame: &mut Frame<'_>, app: &App, area: ratatui::layout::Rect) {
         ViewGameState::Finished(reason) => format!("Game over\n\n{reason:?}"),
         ViewGameState::Setup => "Waiting for setup".into(),
     };
+    if app.confirm_resignation {
+        status.push_str("\n\nResign? y confirm  n cancel");
+    }
     frame.render_widget(
         Paragraph::new(status)
             .block(Block::default().title("Match").borders(Borders::ALL))
@@ -1014,6 +1043,37 @@ mod tests {
         assert_eq!(app.screen, Screen::Handoff(Player::White, false));
         app.handle(KeyCode::Enter);
         assert_eq!(app.screen, Screen::Playing);
+    }
+
+    #[test]
+    fn resignation_requires_confirmation_and_can_be_cancelled() {
+        let mut app = App::new();
+        app.session = Some(
+            ClientSession::hot_seat(
+                deployment(Player::White),
+                deployment(Player::Black),
+                Player::White,
+            )
+            .expect("valid setup"),
+        );
+        app.screen = Screen::Playing;
+
+        app.handle(KeyCode::Char('r'));
+        assert!(app.confirm_resignation);
+        app.handle(KeyCode::Char('n'));
+        assert!(!app.confirm_resignation);
+        assert_eq!(
+            app.session.as_ref().map(ClientSession::status),
+            Some(ClientStatus::InProgress)
+        );
+
+        app.handle(KeyCode::Char('r'));
+        app.handle(KeyCode::Char('y'));
+        assert_eq!(app.screen, Screen::Finished);
+        assert_eq!(
+            app.session.as_ref().map(ClientSession::status),
+            Some(ClientStatus::Finished)
+        );
     }
 
     #[test]

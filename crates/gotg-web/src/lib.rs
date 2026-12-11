@@ -227,6 +227,13 @@ impl WebGame {
         self.command(ClientCommand::RespondDraw { accept });
     }
 
+    /// Resigns the active local or network session.
+    ///
+    /// The browser UI asks for confirmation before calling this method.
+    pub fn resign(&mut self) {
+        self.command(ClientCommand::Resign);
+    }
+
     /// Returns the controller state as JSON for the JavaScript UI.
     /// Includes progress and the redacted player view, never hidden opponent ranks.
     pub fn state_json(&self) -> String {
@@ -442,5 +449,63 @@ mod tests {
             ClientCommand::Deploy { pieces } => assert_eq!(pieces.len(), 21),
             _ => panic!("random deployment must emit a deploy command"),
         }
+    }
+
+    #[test]
+    fn local_resignation_ends_match_without_revealing_opponent_ranks() {
+        let mut game = WebGame::new();
+        game.start("white");
+        for row in 0..3 {
+            for col in 0..7 {
+                game.deploy(row, col);
+            }
+        }
+        game.ready();
+        for row in 5..8 {
+            for col in 0..7 {
+                game.deploy(row, col);
+            }
+        }
+        game.ready();
+        game.ready();
+        game.resign();
+
+        let payload = serde_json::from_str::<serde_json::Value>(&game.state_json())
+            .expect("valid finished state");
+        assert_eq!(payload["phase"], "finished");
+        assert_eq!(
+            payload["view"]["state"]["Finished"]["Resigned"]["player"],
+            "White"
+        );
+        assert!(payload["view"]["pieces"]
+            .as_array()
+            .expect("player view pieces")
+            .iter()
+            .filter(|piece| piece["owner"] == "Black")
+            .all(|piece| piece["piece"]["visibility"] == "hidden"));
+    }
+
+    #[test]
+    fn network_resignation_emits_protocol_v2_command() {
+        let mut game = WebGame::new();
+        game.start_network("black");
+        let view = gotg_protocol::PlayerView {
+            version: 1,
+            viewer: Player::Black,
+            state: ViewGameState::InProgress {
+                turn: Player::White,
+                pending_draw: None,
+            },
+            pieces: Vec::new(),
+        };
+        let message = gotg_protocol::ServerMessage::new(gotg_protocol::ServerEvent::View { view });
+        game.receive_server(&serde_json::to_string(&message).expect("serialize view"));
+        assert_eq!(game.screen, Screen::Playing);
+
+        game.resign();
+        let outgoing = gotg_protocol::ClientMessage::decode(&game.take_outgoing())
+            .expect("protocol v2 resignation command");
+        assert_eq!(outgoing.version, gotg_protocol::PROTOCOL_VERSION);
+        assert_eq!(outgoing.command, ClientCommand::Resign);
     }
 }

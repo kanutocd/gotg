@@ -126,14 +126,15 @@ function render() {
     const view = current.view;
     if (current.phase === "finished") {
       const result = view.state.Finished;
-      app.innerHTML = `<section class="handoff"><h2>Game over</h2><p>${escapeHtml(JSON.stringify(result))}</p><button class="primary" id="reveal">Reveal surviving pieces</button></section>`;
-      app.querySelector("#reveal").addEventListener("click", () => {
+      const canRevealPieces = !Object.prototype.hasOwnProperty.call(result, "Resigned");
+      app.innerHTML = `<section class="handoff"><h2>Game over</h2><p>${escapeHtml(JSON.stringify(result))}</p>${canRevealPieces ? '<button class="primary" id="reveal">Reveal surviving pieces</button>' : ""}</section>`;
+      app.querySelector("#reveal")?.addEventListener("click", () => {
         app.innerHTML = `<pre class="side-panel">${escapeHtml(JSON.stringify(view.pieces, null, 2))}</pre>`;
       });
       return;
     }
     const status = view.state.InProgress;
-    app.innerHTML = `<section class="match"><div class="board-wrap">${boardMarkup(view, [])}</div><aside class="side-panel"><h2>Your view: ${view.viewer}</h2><p>${status ? `${status.turn} to move` : "Game over"}</p><div class="controls">${status?.pending_draw ? `<button id="accept">Accept draw</button><button id="decline">Decline draw</button>` : `<button id="draw">Offer draw</button>`}</div><p class="notice">${escapeHtml(current.notice)}</p><p>Click one of your pieces, then an adjacent square.</p>${view.state.Finished ? `<strong>Result: ${JSON.stringify(view.state.Finished)}</strong>` : ""}</aside></section>`;
+    app.innerHTML = `<section class="match"><div class="board-wrap">${boardMarkup(view, [])}</div><aside class="side-panel"><h2>Your view: ${view.viewer}</h2><p>${status ? `${status.turn} to move` : "Game over"}</p><div class="controls">${status?.pending_draw ? `<button id="accept">Accept draw</button><button id="decline">Decline draw</button>` : `<button id="draw">Offer draw</button>`}<button id="resign">Resign</button></div><p class="notice">${escapeHtml(current.notice)}</p><p>Click one of your pieces, then an adjacent square.</p>${view.state.Finished ? `<strong>Result: ${JSON.stringify(view.state.Finished)}</strong>` : ""}</aside></section>`;
     const squares = [...app.querySelectorAll(".square")];
     const clearDrag = () => {
       squares.forEach((square) => square.classList.remove("drag-source", "drag-target", "drag-hover"));
@@ -203,6 +204,13 @@ function render() {
     app.querySelector("#draw")?.addEventListener("click", () => { game.offer_draw(); flushOutgoing(); render(); });
     app.querySelector("#accept")?.addEventListener("click", () => { game.respond_draw(true); flushOutgoing(); render(); });
     app.querySelector("#decline")?.addEventListener("click", () => { game.respond_draw(false); flushOutgoing(); render(); });
+    app.querySelector("#resign")?.addEventListener("click", () => {
+      if (window.confirm(`Resign from the match as ${view.viewer}?`)) {
+        game.resign();
+        flushOutgoing();
+        render();
+      }
+    });
   }
 }
 function escapeHtml(text) { return String(text).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]); }
