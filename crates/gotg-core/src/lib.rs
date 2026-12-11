@@ -1856,17 +1856,35 @@ mod tests {
             .expect("first move is legal");
         let mut restored_active = archive_round_trip(&active);
         let next_action = first_legal_move(&active, Player::Black);
-        assert_eq!(
-            active.apply_action(next_action.clone()),
-            restored_active.apply_action(next_action)
-        );
-        assert_eq!(active.board(), restored_active.board());
-        assert_eq!(active.record(), restored_active.record());
-        for viewer in [Player::White, Player::Black] {
+        for action in [
+            next_action,
+            GameAction::OfferDraw {
+                player: Player::White,
+            },
+            GameAction::RespondDraw {
+                player: Player::Black,
+                accept: false,
+            },
+            GameAction::OfferDraw {
+                player: Player::White,
+            },
+            GameAction::RespondDraw {
+                player: Player::Black,
+                accept: true,
+            },
+        ] {
             assert_eq!(
-                active.board().to_player_view(viewer),
-                restored_active.board().to_player_view(viewer)
+                active.apply_action(action.clone()),
+                restored_active.apply_action(action)
             );
+            assert_eq!(active.board(), restored_active.board());
+            assert_eq!(active.record(), restored_active.record());
+            for viewer in [Player::White, Player::Black] {
+                assert_eq!(
+                    active.board().to_player_view(viewer),
+                    restored_active.board().to_player_view(viewer)
+                );
+            }
         }
 
         let mut pending_draw =
