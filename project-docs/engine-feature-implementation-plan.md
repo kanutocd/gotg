@@ -84,16 +84,19 @@ Represent resignation with a new `ClientCommand::Resign` command and `GameOverRe
 
 Keep `PROTOCOL_VERSION` at 1 until the protocol change is implemented. Update the constant and protocol fixtures together in P1-S2.
 
+### D3 — Frontend scope (resolved)
+
+Add resignation controls to all three current reference clients: `gotg-tui`, `gotg-desktop`, and `gotg-web`. Support resignation in both hot-seat and network sessions. In hot-seat mode, confirm before ending the match; in network mode, submit the authenticated player's resignation to the server. This selection applies to the current references only and does not create a feature-parity requirement for future clients.
+
 ### Remaining open decisions
 
-- **D3 — Frontend scope:** name which reference client(s), if any, will expose a resignation control. Protocol/core support does not require every client to expose the same UI.
 - **D4 — Archive format:** select the serialized codec and define whether unknown archive/rules versions are rejected or migrated. Keep archive format and protocol versions independent.
 
 **Exit criteria:** these boundaries are recorded in crate rustdoc and the relevant protocol documentation before archive or network formats are treated as stable.
 
 ## Phase 1: Add a unified action model and resignation
 
-**Dependencies:** D1 is resolved. P1-S2 depends on P1-S1; P1-S3 depends on P1-S2 and D3.
+**Dependencies:** D1 and D3 are resolved. P1-S2 depends on P1-S1; P1-S3 depends on P1-S2.
 
 ### Core API
 
@@ -123,9 +126,9 @@ Initially keep `move_piece`, `offer_draw`, and `respond_draw` as compatibility w
 - Route the command through `RoomManager::submit`; the server remains authoritative and broadcasts the resulting redacted views.
 - Add a `ClientSession` dispatch path for hot-seat and network sessions.
 
-#### P1-S3: Selected reference-client controls
+#### P1-S3: Current reference-client controls
 
-- Add a resign control only to the reference client(s) selected for active support. For hot-seat play, request confirmation before submitting the action and then show the public terminal result without exposing the opponent's ranks. Clients can expose the feature with different controls or defer it; keep UI presentation outside the core crate.
+- Add resignation controls to `gotg-tui`, `gotg-desktop`, and `gotg-web` for hot-seat and network sessions. For hot-seat play, request confirmation before submitting the action and then show the public terminal result without exposing the opponent's ranks. For network play, submit the authenticated player's action and show the server's public result. Keep UI presentation outside the core crate.
 
 ### Acceptance and verification criteria
 
@@ -249,10 +252,10 @@ Use a seeded RNG in tests (for example `rand::rngs::StdRng` with `SeedableRng`) 
 
 ## Compatibility and rollout
 
-- Resolve D2 before publishing protocol changes. Server and clients must validate protocol versions; older clients that cannot decode a new terminal result must be rejected safely.
-- Deliver core and protocol support before the server command path. Add UI controls only to the clients selected by D3; other reference clients may remain at older versions or omit the feature.
+- Publish the protocol v2 server and supported clients together. Older clients that cannot decode a new terminal result must be rejected safely.
+- Deliver core and protocol support before the server command path, then add controls to the three current reference clients selected by D3. Future clients may omit the feature or choose different controls.
 - Keep authoritative archive formats private and separate from public protocol messages. Do not expose a history endpoint or durable room recovery as part of this plan.
-- P1-S1 precedes P1-S2, which precedes P1-S3 when D3 selects client controls. P2-S1 → P2-S2 → P2-S3; P3-S1 → P3-S2. P2 may start once P1-S1 is complete; P3 follows P2-S1 and P2-S2. Phases 4 and 5 are independent of Phases 1–3; within each, the S1 slice precedes S2.
+- P1-S1 precedes P1-S2, which precedes P1-S3. P2-S1 → P2-S2 → P2-S3; P3-S1 → P3-S2. P2 may start once P1-S1 is complete; P3 follows P2-S1 and P2-S2. Phases 4 and 5 are independent of Phases 1–3; within each, the S1 slice precedes S2.
 
 ## Privacy and security review
 
@@ -263,7 +266,6 @@ Use a seeded RNG in tests (for example `rand::rngs::StdRng` with `SeedableRng`) 
 
 ## Risks and open decisions
 
-- **D3, client selection:** choose which reference client(s) receive resignation controls before P1-S3; feature parity is not assumed.
 - **D4, archive compatibility:** choose codec and reject/migrate policy for unknown archive/rules versions before P3-S1.
 - **Replay cost:** use the action log as the reference behavior; add checkpoints only if replay performance is measured to require them.
 - **Durability:** server rooms remain in memory. Durable recovery, room credentials, and storage lifecycle need separate scope and design.
