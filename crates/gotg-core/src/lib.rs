@@ -159,7 +159,7 @@ pub enum ChallengeResult {
     BothEliminated,
 }
 /// Resolves a challenge using the classic rank, Spy, Private, and Flag rules.
-/// Game-ending consequences are applied by [`BoardState::move_piece`].
+/// Game-ending consequences are applied by [`BoardState::apply_action`].
 pub fn resolve_challenge(attacker: Piece, defender: Piece) -> ChallengeResult {
     use ChallengeResult::*;
     use Piece::*;
@@ -248,6 +248,58 @@ pub enum GameOverReason {
     FlagReachedEnd { winner: Player },
     /// The opponent accepted a draw offer.
     Draw,
+    /// A player resigned; the opponent is the winner.
+    Resigned { player: Player },
+}
+/// An action submitted to the authoritative game state.
+///
+/// The player is explicit for every action so the engine can validate the
+/// actor independently of the caller. This is a domain/history type, not a
+/// network command; wire messages are defined by `gotg-protocol`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum GameAction {
+    /// Move one owned piece to an orthogonally adjacent square.
+    Move {
+        /// Player submitting the move.
+        player: Player,
+        /// Current square of the piece.
+        from: Position,
+        /// Adjacent destination square.
+        to: Position,
+    },
+    /// Offer a draw to the opponent.
+    OfferDraw {
+        /// Player making the offer.
+        player: Player,
+    },
+    /// Accept or reject the opponent's pending draw offer.
+    RespondDraw {
+        /// Player responding to the offer.
+        player: Player,
+        /// Whether to accept the draw.
+        accept: bool,
+    },
+    /// Resign from an in-progress match.
+    Resign {
+        /// Player resigning.
+        player: Player,
+    },
+}
+/// Public effects of one accepted [`GameAction`].
+///
+/// This value contains only public challenge outcomes and opaque piece IDs;
+/// it never contains piece ranks. Generate player-specific board snapshots
+/// separately with [`BoardState::to_player_view`].
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct GameTransition {
+    /// Action accepted by the engine.
+    pub action: GameAction,
+    /// Challenge result, if the action challenged an opposing piece.
+    pub challenge: Option<ChallengeResult>,
+    /// Opaque IDs removed from the board by this action.
+    pub removed: Vec<PieceId>,
+    /// Terminal result if this action ended the match.
+    pub game_over: Option<GameOverReason>,
 }
 /// Complete engine state, including private Flag-grace tracking.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -371,6 +423,43 @@ impl BoardState {
                 .collect(),
         }
     }
+    /// Applies one validated action and returns its public effects.
+    ///
+    /// Moves must be made by the active player. Draw responses must come from
+    /// the recipient of the pending offer. Either player may resign at any
+    /// point while the match is in progress, including while a draw offer is
+    /// pending. Actions against a setup or finished state are rejected.
+    pub fn apply_action(&mut self, action: GameAction) -> Result<GameTransition, GameError> {
+        let (challenge, removed) = match &action {
+            GameAction::Move { player, from, to } => self.apply_move(*player, *from, *to)?,
+            GameAction::OfferDraw { player } => {
+                self.apply_draw_offer(*player)?;
+                (None, Vec::new())
+            }
+            GameAction::RespondDraw { player, accept } => {
+                self.apply_draw_response(*player, *accept)?;
+                (None, Vec::new())
+            }
+            GameAction::Resign { player } => {
+                if !matches!(self.state, GameState::InProgress { .. }) {
+                    return Err(GameError::InvalidState);
+                }
+                self.state = GameState::Finished(GameOverReason::Resigned { player: *player });
+                (None, Vec::new())
+            }
+        };
+        let game_over = match self.state {
+            GameState::Finished(reason) => Some(reason),
+            GameState::Setup | GameState::InProgress { .. } => None,
+        };
+        Ok(GameTransition {
+            action,
+            challenge,
+            removed,
+            game_over,
+        })
+    }
+
     /// Applies one orthogonal move, resolves challenges, and advances the state.
     ///
     /// Returns `Some(result)` when the destination held an opponent piece.
@@ -382,6 +471,16 @@ impl BoardState {
         from: Position,
         to: Position,
     ) -> Result<Option<ChallengeResult>, GameError> {
+        self.apply_action(GameAction::Move { player, from, to })
+            .map(|transition| transition.challenge)
+    }
+
+    fn apply_move(
+        &mut self,
+        player: Player,
+        from: Position,
+        to: Position,
+    ) -> Result<(Option<ChallengeResult>, Vec<PieceId>), GameError> {
         let (turn, grace) = match self.state {
             GameState::InProgress {
                 turn,
@@ -424,30 +523,34 @@ impl BoardState {
             .position = to;
         let flag_reached_goal = moving.piece == Piece::Flag && to.row == player.goal();
         let mut result = None;
+        let mut removed = Vec::new();
         if let Some(defender) = target {
             let outcome = resolve_challenge(moving.piece, defender.piece);
             result = Some(outcome);
             match outcome {
                 ChallengeResult::AttackerWins => {
                     self.pieces.remove(&defender.id);
+                    removed.push(defender.id);
                     if defender.piece == Piece::Flag {
                         self.state =
                             GameState::Finished(GameOverReason::FlagCaptured { winner: player });
-                        return Ok(result);
+                        return Ok((result, removed));
                     }
                 }
                 ChallengeResult::DefenderWins => {
                     self.pieces.remove(&id);
+                    removed.push(id);
                     if moving.piece == Piece::Flag {
                         self.state = GameState::Finished(GameOverReason::FlagCaptured {
                             winner: player.opponent(),
                         });
-                        return Ok(result);
+                        return Ok((result, removed));
                     }
                 }
                 ChallengeResult::BothEliminated => {
                     self.pieces.remove(&id);
                     self.pieces.remove(&defender.id);
+                    removed.extend([id, defender.id]);
                     if moving.piece == Piece::Flag || defender.piece == Piece::Flag {
                         let winner = if moving.piece == Piece::Flag {
                             player.opponent()
@@ -455,7 +558,7 @@ impl BoardState {
                             player
                         };
                         self.state = GameState::Finished(GameOverReason::FlagCaptured { winner });
-                        return Ok(result);
+                        return Ok((result, removed));
                     }
                 }
             }
@@ -468,7 +571,7 @@ impl BoardState {
             });
             if result.is_some() || !adjacent_enemy {
                 self.state = GameState::Finished(GameOverReason::FlagReachedEnd { winner: player });
-                return Ok(result);
+                return Ok((result, removed));
             }
             new_grace = Some(player);
         }
@@ -476,7 +579,7 @@ impl BoardState {
         if let Some(owner) = grace {
             if player == owner.opponent() {
                 self.state = GameState::Finished(GameOverReason::FlagReachedEnd { winner: owner });
-                return Ok(result);
+                return Ok((result, removed));
             }
         }
         self.state = GameState::InProgress {
@@ -484,10 +587,15 @@ impl BoardState {
             pending_draw: None,
             flag_grace: new_grace,
         };
-        Ok(result)
+        Ok((result, removed))
     }
     /// Offers a draw. An offer alone does not end the match.
     pub fn offer_draw(&mut self, player: Player) -> Result<(), GameError> {
+        self.apply_action(GameAction::OfferDraw { player })
+            .map(|_| ())
+    }
+
+    fn apply_draw_offer(&mut self, player: Player) -> Result<(), GameError> {
         match &mut self.state {
             GameState::InProgress { pending_draw, .. } if pending_draw.is_none() => {
                 *pending_draw = Some(player);
@@ -500,6 +608,11 @@ impl BoardState {
     /// Acceptance ends the match; rejection clears the offer and restores the
     /// offerer's turn. The offerer cannot answer their own offer.
     pub fn respond_draw(&mut self, player: Player, accept: bool) -> Result<(), GameError> {
+        self.apply_action(GameAction::RespondDraw { player, accept })
+            .map(|_| ())
+    }
+
+    fn apply_draw_response(&mut self, player: Player, accept: bool) -> Result<(), GameError> {
         match self.state {
             GameState::InProgress {
                 pending_draw: Some(offerer),
@@ -785,6 +898,97 @@ mod tests {
             &GameState::Finished(GameOverReason::FlagCaptured {
                 winner: Player::White
             })
+        );
+    }
+
+    #[test]
+    fn apply_action_reports_public_challenge_effects_without_piece_ranks() {
+        let mut board = partial_board(
+            &[
+                (1, Player::White, Piece::General5Star, 2, 0),
+                (2, Player::Black, Piece::Flag, 2, 1),
+            ],
+            Player::White,
+        );
+        let transition = board
+            .apply_action(GameAction::Move {
+                player: Player::White,
+                from: position(2, 0),
+                to: position(2, 1),
+            })
+            .expect("valid challenge");
+
+        assert_eq!(
+            transition.action,
+            GameAction::Move {
+                player: Player::White,
+                from: position(2, 0),
+                to: position(2, 1),
+            }
+        );
+        assert_eq!(transition.challenge, Some(ChallengeResult::AttackerWins));
+        assert_eq!(transition.removed, vec![PieceId(2)]);
+        assert_eq!(
+            transition.game_over,
+            Some(GameOverReason::FlagCaptured {
+                winner: Player::White
+            })
+        );
+    }
+
+    #[test]
+    fn resignation_is_available_to_either_player_and_ends_pending_draw() {
+        for (offerer, resigning) in [
+            (Player::White, Player::White),
+            (Player::White, Player::Black),
+        ] {
+            let mut board = partial_board(
+                &[
+                    (1, Player::White, Piece::General5Star, 0, 0),
+                    (2, Player::Black, Piece::Flag, 7, 8),
+                ],
+                Player::Black,
+            );
+            board.offer_draw(offerer).expect("draw offer");
+            let transition = board
+                .apply_action(GameAction::Resign { player: resigning })
+                .expect("either player can resign");
+            let expected = GameOverReason::Resigned { player: resigning };
+            assert_eq!(transition.game_over, Some(expected));
+            assert_eq!(board.state(), &GameState::Finished(expected));
+            for viewer in [Player::White, Player::Black] {
+                let view = board.to_player_view(viewer);
+                assert_eq!(view.state, ViewGameState::Finished(expected));
+                assert!(view
+                    .pieces
+                    .iter()
+                    .filter(|piece| piece.owner != viewer)
+                    .all(|piece| matches!(piece.piece, MaskedPiece::Hidden { .. })));
+            }
+            assert_eq!(
+                board.move_piece(Player::Black, position(7, 8), position(7, 7)),
+                Err(GameError::InvalidState)
+            );
+            assert_eq!(
+                board.apply_action(GameAction::Resign { player: resigning }),
+                Err(GameError::InvalidState)
+            );
+            assert_eq!(
+                board.respond_draw(resigning.opponent(), true),
+                Err(GameError::InvalidDrawResponse)
+            );
+        }
+    }
+
+    #[test]
+    fn resignation_is_rejected_before_match_start() {
+        let mut board = partial_board(&[], Player::White);
+        board.state = GameState::Setup;
+        assert_eq!(
+            board.apply_action(GameAction::Resign {
+                player: Player::White
+            }),
+            Err(GameError::InvalidState)
         );
     }
 
