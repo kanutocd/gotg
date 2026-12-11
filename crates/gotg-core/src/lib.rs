@@ -422,6 +422,40 @@ impl GameRecorder {
     }
 }
 
+/// Version of the redacted player-history projection.
+pub const PUBLIC_GAME_HISTORY_VERSION: u16 = 1;
+
+/// One rank-free accepted action in a player-specific history.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PublicGameEvent {
+    /// Accepted action, with no piece identities or ranks.
+    pub action: GameAction,
+    /// Public challenge result, if this action challenged a piece.
+    pub challenge: Option<ChallengeResult>,
+    /// Opaque IDs removed by this action.
+    pub removed: Vec<PieceId>,
+    /// Public terminal result, if the action ended the game.
+    pub game_over: Option<GameOverReason>,
+    /// Player-specific board view after the action.
+    pub view: PlayerView,
+}
+
+/// Redacted replay history intended for one player or a player-facing export.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PublicGameHistory {
+    /// Projection data-shape version.
+    pub version: u16,
+    /// Player for whom all views in this history were generated.
+    pub viewer: Player,
+    /// Player-specific board view before the first action.
+    pub initial_view: PlayerView,
+    /// Accepted actions and their redacted resulting views, in order.
+    pub events: Vec<PublicGameEvent>,
+    /// Player-specific board view after the last action (or the initial view
+    /// when there are no actions).
+    pub final_view: PlayerView,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Error)]
 /// Failure returned when setup or a game action violates the rules.
 pub enum GameError {
@@ -453,6 +487,89 @@ pub enum GameError {
     #[error("destination is outside the board")]
     OutOfBounds,
 }
+
+/// Failure encountered while validating or replaying an authoritative record.
+#[derive(Clone, Debug, Eq, PartialEq, Error)]
+pub enum ReplayError {
+    /// The record format is newer or otherwise unsupported by this engine.
+    #[error("unsupported game record format version {0}")]
+    UnsupportedFormatVersion(u16),
+    /// The record uses rules this engine does not implement.
+    #[error("unsupported game rules version {0}")]
+    UnsupportedRulesVersion(u16),
+    /// The initial deployment is not a valid complete match setup.
+    #[error("invalid initial setup: {0}")]
+    InvalidSetup(GameError),
+    /// An accepted action at zero-based `index` is invalid during replay.
+    #[error("recorded action {index} is invalid: {source}")]
+    InvalidAction {
+        /// Zero-based index in the action sequence.
+        index: usize,
+        /// Core validation error for this action.
+        source: GameError,
+    },
+}
+
+impl GameRecord {
+    /// Replays the private record into a new authoritative board.
+    ///
+    /// This returns the complete arbiter-side state. Do not send it to a
+    /// player; use [`Self::public_history`] for a redacted projection.
+    pub fn replay(&self) -> Result<BoardState, ReplayError> {
+        let mut board = self.initial_board()?;
+        for (index, action) in self.actions.iter().enumerate() {
+            board
+                .apply_action(action.clone())
+                .map_err(|source| ReplayError::InvalidAction { index, source })?;
+        }
+        Ok(board)
+    }
+
+    /// Replays the record and builds a history redacted for `viewer`.
+    ///
+    /// Opponent ranks remain hidden in the initial, intermediate, and final
+    /// views. The returned history contains actions, public challenge results,
+    /// and opaque removed IDs, never the authoritative setup or board.
+    pub fn public_history(&self, viewer: Player) -> Result<PublicGameHistory, ReplayError> {
+        let mut board = self.initial_board()?;
+        let initial_view = board.to_player_view(viewer);
+        let mut final_view = initial_view.clone();
+        let mut events = Vec::with_capacity(self.actions.len());
+        for (index, action) in self.actions.iter().enumerate() {
+            let transition = board
+                .apply_action(action.clone())
+                .map_err(|source| ReplayError::InvalidAction { index, source })?;
+            let view = board.to_player_view(viewer);
+            events.push(PublicGameEvent {
+                action: transition.action,
+                challenge: transition.challenge,
+                removed: transition.removed,
+                game_over: transition.game_over,
+                view: view.clone(),
+            });
+            final_view = view;
+        }
+        Ok(PublicGameHistory {
+            version: PUBLIC_GAME_HISTORY_VERSION,
+            viewer,
+            initial_view,
+            events,
+            final_view,
+        })
+    }
+
+    fn initial_board(&self) -> Result<BoardState, ReplayError> {
+        if self.format_version != GAME_RECORD_FORMAT_VERSION {
+            return Err(ReplayError::UnsupportedFormatVersion(self.format_version));
+        }
+        if self.rules_version != GAME_RULES_VERSION {
+            return Err(ReplayError::UnsupportedRulesVersion(self.rules_version));
+        }
+        BoardState::setup(self.initial_pieces.clone(), self.first_player)
+            .map_err(ReplayError::InvalidSetup)
+    }
+}
+
 impl BoardState {
     /// Validates both full deployments and starts a match with `first` to move.
     ///
@@ -808,6 +925,65 @@ mod tests {
         pieces
     }
 
+    fn flag_grace_setup() -> Vec<PlacedPiece> {
+        let white_positions: Vec<_> = (0..3)
+            .flat_map(|row| (0..COLS).map(move |col| position(row, col)))
+            .filter(|square| *square != position(2, 0))
+            .take(20)
+            .collect();
+        let black_runner = position(5, 8);
+        let black_blocker = position(5, 0);
+        let black_adjacent = position(7, 1);
+        let empty_squares = [
+            position(5, 5),
+            position(5, 6),
+            position(5, 7),
+            position(5, 1),
+            position(6, 0),
+            position(7, 0),
+        ];
+        let black_positions: Vec<_> = (5..8)
+            .flat_map(|row| (0..COLS).map(move |col| position(row, col)))
+            .filter(|square| {
+                *square != black_runner
+                    && *square != black_blocker
+                    && *square != black_adjacent
+                    && !empty_squares.contains(square)
+            })
+            .collect();
+        assert_eq!(white_positions.len(), 20);
+        assert_eq!(black_positions.len(), 18);
+
+        let mut pieces = Vec::with_capacity(42);
+        for (index, piece) in ROSTER.iter().enumerate() {
+            pieces.push(PlacedPiece {
+                id: PieceId(index as u32),
+                owner: Player::White,
+                piece: *piece,
+                position: if *piece == Piece::Flag {
+                    position(2, 0)
+                } else {
+                    white_positions[if index < 20 { index } else { index - 1 }]
+                },
+            });
+        }
+        pieces.extend(ROSTER.iter().enumerate().map(|(index, piece)| {
+            let position = match index {
+                0 => black_runner,
+                1 => black_blocker,
+                2 => black_adjacent,
+                _ => black_positions[index - 3],
+            };
+            PlacedPiece {
+                id: PieceId((index + 21) as u32),
+                owner: Player::Black,
+                piece: *piece,
+                position,
+            }
+        }));
+        pieces
+    }
+
     fn position(row: u8, col: u8) -> Position {
         Position { row, col }
     }
@@ -1149,6 +1325,225 @@ mod tests {
         );
         assert_eq!(recorder.board(), &board_before_rejection);
         assert_eq!(recorder.record().actions().len(), 1);
+    }
+
+    #[test]
+    fn replay_reaches_the_recorded_state_for_moves_draws_and_resignation() {
+        let mut recorder =
+            GameRecorder::new(full_setup(), Player::White).expect("valid setup starts a recorder");
+        let (from, to) = recorder
+            .board()
+            .pieces()
+            .filter(|piece| piece.owner == Player::White)
+            .find_map(|piece| {
+                [
+                    Position::new(piece.position.row.saturating_sub(1), piece.position.col),
+                    Position::new(piece.position.row + 1, piece.position.col),
+                    Position::new(piece.position.row, piece.position.col.saturating_sub(1)),
+                    Position::new(piece.position.row, piece.position.col + 1),
+                ]
+                .into_iter()
+                .flatten()
+                .find(|destination| {
+                    !recorder
+                        .board()
+                        .pieces()
+                        .any(|other| other.position == *destination)
+                })
+                .map(|destination| (piece.position, destination))
+            })
+            .expect("starting army has an available adjacent square");
+        recorder
+            .apply_action(GameAction::Move {
+                player: Player::White,
+                from,
+                to,
+            })
+            .expect("move is legal");
+        recorder
+            .apply_action(GameAction::OfferDraw {
+                player: Player::Black,
+            })
+            .expect("draw offer is legal");
+        recorder
+            .apply_action(GameAction::RespondDraw {
+                player: Player::White,
+                accept: false,
+            })
+            .expect("draw rejection is legal");
+        recorder
+            .apply_action(GameAction::OfferDraw {
+                player: Player::Black,
+            })
+            .expect("second draw offer is legal");
+        recorder
+            .apply_action(GameAction::RespondDraw {
+                player: Player::White,
+                accept: true,
+            })
+            .expect("draw acceptance is legal");
+        assert_eq!(
+            recorder.board().state(),
+            &GameState::Finished(GameOverReason::Draw)
+        );
+        assert_eq!(recorder.record().replay(), Ok(recorder.board().clone()));
+
+        let mut resigned =
+            GameRecorder::new(full_setup(), Player::White).expect("valid setup starts a recorder");
+        resigned
+            .apply_action(GameAction::Resign {
+                player: Player::Black,
+            })
+            .expect("resignation is legal");
+        assert_eq!(resigned.record().replay(), Ok(resigned.board().clone()));
+    }
+
+    #[test]
+    fn replay_preserves_pending_flag_grace_and_reports_bad_action_index() {
+        let mut recorder =
+            GameRecorder::new(flag_grace_setup(), Player::White).expect("valid flag-grace setup");
+        for action in [
+            GameAction::Move {
+                player: Player::White,
+                from: position(2, 0),
+                to: position(3, 0),
+            },
+            GameAction::Move {
+                player: Player::Black,
+                from: position(5, 8),
+                to: position(5, 7),
+            },
+            GameAction::Move {
+                player: Player::White,
+                from: position(3, 0),
+                to: position(4, 0),
+            },
+            GameAction::Move {
+                player: Player::Black,
+                from: position(5, 0),
+                to: position(5, 1),
+            },
+            GameAction::Move {
+                player: Player::White,
+                from: position(4, 0),
+                to: position(5, 0),
+            },
+            GameAction::Move {
+                player: Player::Black,
+                from: position(5, 7),
+                to: position(5, 6),
+            },
+            GameAction::Move {
+                player: Player::White,
+                from: position(5, 0),
+                to: position(6, 0),
+            },
+            GameAction::Move {
+                player: Player::Black,
+                from: position(5, 6),
+                to: position(5, 5),
+            },
+            GameAction::Move {
+                player: Player::White,
+                from: position(6, 0),
+                to: position(7, 0),
+            },
+        ] {
+            recorder
+                .apply_action(action)
+                .expect("flag-grace sequence action is legal");
+        }
+        assert!(matches!(
+            recorder.board().state(),
+            GameState::InProgress {
+                turn: Player::Black,
+                flag_grace: Some(Player::White),
+                ..
+            }
+        ));
+        assert_eq!(recorder.record().replay(), Ok(recorder.board().clone()));
+
+        let mut invalid = recorder.record().clone();
+        invalid.actions.push(GameAction::Move {
+            player: Player::White,
+            from: position(0, 0),
+            to: position(0, 2),
+        });
+        assert_eq!(
+            invalid.replay(),
+            Err(ReplayError::InvalidAction {
+                index: 9,
+                source: GameError::NotYourTurn,
+            })
+        );
+    }
+
+    #[test]
+    fn replay_rejects_unsupported_versions_and_invalid_initial_setup() {
+        let mut record = GameRecord::new(full_setup(), Player::White).expect("valid setup");
+        record.format_version += 1;
+        assert_eq!(
+            record.replay(),
+            Err(ReplayError::UnsupportedFormatVersion(
+                GAME_RECORD_FORMAT_VERSION + 1
+            ))
+        );
+
+        let mut record = GameRecord::new(full_setup(), Player::White).expect("valid setup");
+        record.rules_version += 1;
+        assert_eq!(
+            record.replay(),
+            Err(ReplayError::UnsupportedRulesVersion(GAME_RULES_VERSION + 1))
+        );
+
+        let mut record = GameRecord::new(full_setup(), Player::White).expect("valid setup");
+        record.initial_pieces.pop();
+        assert_eq!(
+            record.replay(),
+            Err(ReplayError::InvalidSetup(GameError::InvalidRoster))
+        );
+    }
+
+    #[test]
+    fn public_history_keeps_opponent_ranks_hidden_in_views_and_json() {
+        let mut recorder =
+            GameRecorder::new(full_setup(), Player::White).expect("valid setup starts a recorder");
+        recorder
+            .apply_action(GameAction::Resign {
+                player: Player::Black,
+            })
+            .expect("resignation is legal");
+        let history = recorder
+            .record()
+            .public_history(Player::White)
+            .expect("build player history");
+        assert_eq!(history.version, PUBLIC_GAME_HISTORY_VERSION);
+        assert_eq!(history.events.len(), 1);
+        assert_eq!(
+            history.events[0].action,
+            GameAction::Resign {
+                player: Player::Black
+            }
+        );
+
+        let history_json = serde_json::to_value(&history).expect("serialize player history");
+        for view in std::iter::once(&history_json["initial_view"])
+            .chain(
+                history_json["events"]
+                    .as_array()
+                    .expect("events array")
+                    .iter()
+                    .map(|event| &event["view"]),
+            )
+            .chain(std::iter::once(&history_json["final_view"]))
+        {
+            for piece in view["pieces"].as_array().expect("view pieces") {
+                if piece["owner"] == "Black" {
+                    assert_eq!(piece["piece"]["visibility"], "hidden");
+                    assert!(piece["piece"]["piece"].get("rank").is_none());
+                }
+            }
+        }
     }
 
     #[test]
