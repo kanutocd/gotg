@@ -1,5 +1,5 @@
 use gotg_core::{
-    validate_deployment, BoardState, GameAction, GameError, PieceId, PlacedPiece, Player,
+    validate_deployment, GameAction, GameError, GameRecorder, PieceId, PlacedPiece, Player,
 };
 use gotg_protocol::{
     ClientCommand, ClientMessage, CreateRoomRequest, DeploymentPiece, RoomCredentials, ServerEvent,
@@ -39,7 +39,7 @@ struct Room {
     first_player: Player,
     tokens: [Option<String>; 2],
     deployments: [Option<Vec<DeploymentPiece>>; 2],
-    board: Option<BoardState>,
+    recorder: Option<GameRecorder>,
     connections: [Option<Sender<ServerEvent>>; 2],
     generations: [u64; 2],
     last_activity: Instant,
@@ -103,7 +103,7 @@ impl RoomManager {
                 first_player: request.first_player,
                 tokens,
                 deployments: [None, None],
-                board: None,
+                recorder: None,
                 connections: [None, None],
                 generations: [0, 0],
                 last_activity: Instant::now(),
@@ -160,9 +160,9 @@ impl RoomManager {
         let generation = room.generations[player_index];
         room.connections[player_index] = Some(sender);
         room.last_activity = Instant::now();
-        let initial = match &room.board {
-            Some(board) => ServerEvent::View {
-                view: board.to_player_view(player),
+        let initial = match &room.recorder {
+            Some(recorder) => ServerEvent::View {
+                view: recorder.board().to_player_view(player),
             },
             None if room.deployments[player_index].is_some() => ServerEvent::WaitingForOpponent,
             None => ServerEvent::DeploymentRequired,
@@ -202,7 +202,7 @@ impl RoomManager {
         }
         match message.command {
             ClientCommand::Deploy { pieces } => {
-                if room.board.is_some() || room.deployments[index(player)].is_some() {
+                if room.recorder.is_some() || room.deployments[index(player)].is_some() {
                     return Ok(error_for(player, "deployment is not accepted".into()));
                 }
                 let army: Vec<_> = pieces
@@ -244,11 +244,11 @@ impl RoomManager {
                         });
                     }
                 }
-                room.board = Some(
-                    BoardState::setup(placements, room.first_player)
+                room.recorder = Some(
+                    GameRecorder::new(placements, room.first_player)
                         .map_err(RoomError::InvalidDeployment)?,
                 );
-                let board = room.board.as_ref().ok_or(RoomError::NotFound)?;
+                let board = room.recorder.as_ref().ok_or(RoomError::NotFound)?.board();
                 Ok([
                     Some(vec![ServerEvent::View {
                         view: board.to_player_view(Player::White),
@@ -259,7 +259,7 @@ impl RoomManager {
                 ])
             }
             command => {
-                let Some(board) = room.board.as_mut() else {
+                let Some(recorder) = room.recorder.as_mut() else {
                     return Ok(error_for(
                         player,
                         "both players must deploy before play".into(),
@@ -276,10 +276,11 @@ impl RoomManager {
                         return Ok(error_for(player, "deployment is already handled".into()));
                     }
                 };
-                let transition = match board.apply_action(action) {
+                let transition = match recorder.apply_action(action) {
                     Ok(transition) => transition,
                     Err(error) => return Ok(error_for(player, error.to_string())),
                 };
+                let board = recorder.board();
                 let mut messages = [Some(Vec::new()), Some(Vec::new())];
                 for recipient in [Player::White, Player::Black] {
                     let events = messages[index(recipient)]
@@ -527,6 +528,37 @@ mod tests {
         assert!(
             matches!(black_events.try_recv().expect("black updated view"),ServerEvent::View{view} if matches!(view.state,gotg_protocol::ViewGameState::InProgress{turn:Player::Black,..}))
         );
+        assert_eq!(
+            manager.rooms[&white.room_code]
+                .recorder
+                .as_ref()
+                .map(|recorder| recorder.record().actions().len()),
+            Some(1)
+        );
+
+        let rejected = manager
+            .submit(
+                &white.room_code,
+                white_player,
+                white_generation,
+                message(ClientCommand::Move {
+                    from: Position { row: 0, col: 7 },
+                    to: Position { row: 1, col: 7 },
+                }),
+            )
+            .expect("invalid action is returned as an error event");
+        manager.send_events(&white.room_code, rejected);
+        assert!(matches!(
+            white_events.try_recv().expect("rejected action error"),
+            ServerEvent::Error { .. }
+        ));
+        assert_eq!(
+            manager.rooms[&white.room_code]
+                .recorder
+                .as_ref()
+                .map(|recorder| recorder.record().actions().len()),
+            Some(1)
+        );
 
         let (sender, mut reconnect_events) = channel(64);
         let (_, new_generation, initial) = manager
@@ -610,6 +642,17 @@ mod tests {
                 message(ClientCommand::Resign),
             )
             .expect("resign out of turn");
+        assert_eq!(
+            manager.rooms[&white.room_code]
+                .recorder
+                .as_ref()
+                .map(|recorder| recorder.record().actions()),
+            Some(
+                &[GameAction::Resign {
+                    player: Player::Black
+                }][..]
+            )
+        );
         manager.send_events(&white.room_code, events);
 
         for (receiver, viewer) in [

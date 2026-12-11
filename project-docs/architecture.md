@@ -43,7 +43,7 @@ The main stakeholders are players, contributors maintaining the workspace, and R
 | --- | --- |
 | White and Black players | Deploy pieces and submit moves, draw actions, and other supported game commands. |
 | Reference and third-party client applications | Render the board and collect player input using the published/shared crates and versioned protocol. In hot-seat play, they must mask the board during handoff. |
-| `gotg-server` | Creates and joins rooms, validates network actions through the core, and sends side-specific views. |
+| `gotg-server` | Creates and joins rooms, records accepted actions through the core, and sends side-specific views. |
 | Browser host JavaScript | Initializes the Wasm package and owns browser HTTP and WebSocket I/O. |
 | crates.io | Distributes the Rust crates and binaries. |
 | npmjs.com | Distributes the generated `@kanutocd/gotg-web` JS/Wasm package. |
@@ -120,8 +120,8 @@ The core API exposes `BoardState::pieces()` as arbiter-side data. Its callers mu
 
 1. A client creates a room through `POST /rooms`, or joins through `POST /rooms/{code}/join`; the server returns the assigned side and reconnect token.
 2. The client connects to `/rooms/{code}/ws` with that token and submits a complete private deployment.
-3. `RoomManager` validates each army. When both arrive, the server assigns piece IDs, creates `BoardState`, and sends a player-specific view to each connected player.
-4. On each command, the server validates protocol version 2 and applies the action for the authenticated player using `BoardState::apply_action`. Either player can resign regardless of turn; the server rejects actions after the match ends.
+3. `RoomManager` validates each army. When both arrive, the server assigns piece IDs and creates a `GameRecorder`, which owns the live `BoardState` and versioned private action record. It sends a player-specific view to each connected player.
+4. On each command, the server validates protocol version 2 and applies the authenticated player's action through `GameRecorder::apply_action`, which appends only actions accepted by the core. Either player can resign regardless of turn; the server rejects actions after the match ends.
 5. If a challenge occurs, the server sends its result and removed opaque IDs, then sends each player a newly generated view.
 6. Reconnect uses the room and token while the in-memory room still exists. Process restart loses current room state.
 

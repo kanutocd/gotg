@@ -175,7 +175,7 @@ Provide a redacted projection for review or export to a player. Build it from re
 
 This slice depends on P2-S1 and P2-S2.
 
-After core replay behavior is stable, have each `Room` retain a recorder alongside its current board, or make the recorder own the current board. Action application and log append must be one operation so the in-memory board and record cannot diverge if validation fails. Do not expose a history endpoint in this phase. The server's current in-memory lifetime remains unchanged; archive persistence is Phase 3.
+After core replay behavior is stable, each `Room` retains a `GameRecorder` that owns the current board and private record. Action application and log append happen in one operation so the in-memory board and record cannot diverge if validation fails. Do not expose a history endpoint in this phase. The server's current in-memory lifetime remains unchanged; archive persistence is Phase 3.
 
 ### Acceptance and verification criteria
 
@@ -291,6 +291,6 @@ Use a seeded RNG in tests (for example `rand::rngs::StdRng` with `SeedableRng`) 
 - **P1-S3 complete:** added confirmed resignation controls to all three current reference clients.
 - **P2-S1 complete:** added versioned authoritative records and accepted-action recording in `gotg-core`.
 - **P2-S2 complete:** added version-checked replay, indexed invalid-action errors, and a player-specific redacted history projection.
-- **P2-S3 not started:** in-memory room recording remains to be integrated.
+- **P2-S3 complete:** each server room now owns a recorder; only accepted actions enter its private record, with no history endpoint or durable storage.
 - Mark a feature implemented only after code and completion checks have been verified.
 - Update the architecture only if delivered changes alter durable system boundaries or decisions. Do not add links from the architecture to this plan.
