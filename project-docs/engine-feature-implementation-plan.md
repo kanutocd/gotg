@@ -98,7 +98,7 @@ Archives contain the private initial deployments and accepted actions. Restore o
 
 ## Phase 1: Add a unified action model and resignation
 
-**Dependencies:** D1 and D3 are resolved. P1-S2 depends on P1-S1; P1-S3 depends on P1-S2.
+**Dependencies:** D1, D2, and D3 are resolved. P1-S2 depends on P1-S1; P1-S3 depends on P1-S2.
 
 ### Core API
 
@@ -183,7 +183,7 @@ After core replay behavior is stable, have each `Room` retain a recorder alongsi
 
 ## Phase 3: Add validated save and resume
 
-**Dependencies:** P2-S1 and P2-S2, plus D4's archive-format decision.
+**Dependencies:** P2-S1 and P2-S2. D4 is resolved.
 
 #### P3-S1: Define versioned archive format
 
