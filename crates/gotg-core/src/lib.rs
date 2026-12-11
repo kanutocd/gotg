@@ -327,6 +327,8 @@ pub struct BoardState {
 pub const GAME_RECORD_FORMAT_VERSION: u16 = 1;
 /// Current classic rules version understood by the engine.
 pub const GAME_RULES_VERSION: u16 = 1;
+/// Current JSON envelope version for a saved match archive.
+pub const GAME_ARCHIVE_FORMAT_VERSION: u16 = 1;
 
 /// Private authoritative match record suitable for replay and trusted storage.
 ///
@@ -334,6 +336,7 @@ pub const GAME_RULES_VERSION: u16 = 1;
 /// Do not send them to players or expose them as protocol events. Player
 /// history must be produced as a separate redacted projection.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GameRecord {
     format_version: u16,
     rules_version: u16,
@@ -378,6 +381,82 @@ impl GameRecord {
     /// Returns accepted actions in order.
     pub fn actions(&self) -> &[GameAction] {
         &self.actions
+    }
+}
+
+/// A versioned private JSON save containing the authoritative game record.
+///
+/// Archives include the complete initial deployments and therefore reveal
+/// hidden ranks. Treat them as private game data; use [`GameRecord::public_history`]
+/// when producing a player-facing history.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GameArchive {
+    format_version: u16,
+    rules_version: u16,
+    record: GameRecord,
+}
+
+/// Errors while reading or writing a versioned game archive.
+#[derive(Debug, Error)]
+pub enum ArchiveError {
+    /// The JSON is malformed or does not match the archive schema.
+    #[error("invalid game archive JSON: {0}")]
+    Json(#[from] serde_json::Error),
+    /// The archive envelope version is not supported by this engine.
+    #[error("unsupported game archive format version {0}")]
+    UnsupportedFormatVersion(u16),
+    /// The rules version is not supported by this engine.
+    #[error("unsupported game archive rules version {0}")]
+    UnsupportedRulesVersion(u16),
+}
+
+impl GameArchive {
+    /// Wraps a private authoritative record in the current archive envelope.
+    pub fn from_record(record: GameRecord) -> Self {
+        Self {
+            format_version: GAME_ARCHIVE_FORMAT_VERSION,
+            rules_version: record.rules_version(),
+            record,
+        }
+    }
+
+    /// Returns the archive envelope version.
+    pub fn format_version(&self) -> u16 {
+        self.format_version
+    }
+
+    /// Returns the rules version declared by this archive.
+    pub fn rules_version(&self) -> u16 {
+        self.rules_version
+    }
+
+    /// Returns the private authoritative record contained in this archive.
+    pub fn record(&self) -> &GameRecord {
+        &self.record
+    }
+
+    /// Encodes this archive as compact JSON after checking supported versions.
+    pub fn to_json(&self) -> Result<String, ArchiveError> {
+        self.validate_versions()?;
+        Ok(serde_json::to_string(self)?)
+    }
+
+    /// Decodes a JSON archive and rejects malformed data or unknown versions.
+    pub fn from_json(json: &str) -> Result<Self, ArchiveError> {
+        let archive: Self = serde_json::from_str(json)?;
+        archive.validate_versions()?;
+        Ok(archive)
+    }
+
+    fn validate_versions(&self) -> Result<(), ArchiveError> {
+        if self.format_version != GAME_ARCHIVE_FORMAT_VERSION {
+            return Err(ArchiveError::UnsupportedFormatVersion(self.format_version));
+        }
+        if self.rules_version != GAME_RULES_VERSION {
+            return Err(ArchiveError::UnsupportedRulesVersion(self.rules_version));
+        }
+        Ok(())
     }
 }
 
@@ -1514,6 +1593,52 @@ mod tests {
             record.replay(),
             Err(ReplayError::InvalidSetup(GameError::InvalidRoster))
         );
+    }
+
+    #[test]
+    fn game_archive_round_trips_and_rejects_unknown_versions_or_malformed_json() {
+        let record = GameRecord::new(full_setup(), Player::Black).expect("valid setup");
+        let archive = GameArchive::from_record(record);
+        let json = archive.to_json().expect("encode archive");
+        let decoded = GameArchive::from_json(&json).expect("decode archive");
+        assert_eq!(decoded, archive);
+        assert_eq!(decoded.format_version(), GAME_ARCHIVE_FORMAT_VERSION);
+        assert_eq!(decoded.rules_version(), GAME_RULES_VERSION);
+
+        let mut unsupported_format: serde_json::Value =
+            serde_json::from_str(&json).expect("archive JSON value");
+        unsupported_format["format_version"] = serde_json::json!(GAME_ARCHIVE_FORMAT_VERSION + 1);
+        assert!(matches!(
+            GameArchive::from_json(&unsupported_format.to_string()),
+            Err(ArchiveError::UnsupportedFormatVersion(version))
+                if version == GAME_ARCHIVE_FORMAT_VERSION + 1
+        ));
+
+        let mut unsupported_rules: serde_json::Value =
+            serde_json::from_str(&json).expect("archive JSON value");
+        unsupported_rules["rules_version"] = serde_json::json!(GAME_RULES_VERSION + 1);
+        assert!(matches!(
+            GameArchive::from_json(&unsupported_rules.to_string()),
+            Err(ArchiveError::UnsupportedRulesVersion(version))
+                if version == GAME_RULES_VERSION + 1
+        ));
+
+        assert!(matches!(
+            GameArchive::from_json("{ malformed"),
+            Err(ArchiveError::Json(_))
+        ));
+        assert!(matches!(
+            GameArchive::from_json("{\"format_version\":1}"),
+            Err(ArchiveError::Json(_))
+        ));
+
+        let mut unknown_field: serde_json::Value =
+            serde_json::from_str(&json).expect("archive JSON value");
+        unknown_field["unexpected"] = serde_json::json!(true);
+        assert!(matches!(
+            GameArchive::from_json(&unknown_field.to_string()),
+            Err(ArchiveError::Json(_))
+        ));
     }
 
     #[test]
