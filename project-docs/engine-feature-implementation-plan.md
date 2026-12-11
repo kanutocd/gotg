@@ -88,11 +88,13 @@ Keep `PROTOCOL_VERSION` at 1 until the protocol change is implemented. Update th
 
 Add resignation controls to all three current reference clients: `gotg-tui`, `gotg-desktop`, and `gotg-web`. Support resignation in both hot-seat and network sessions. In hot-seat mode, confirm before ending the match; in network mode, submit the authenticated player's resignation to the server. This selection applies to the current references only and does not create a feature-parity requirement for future clients.
 
-### Remaining open decisions
+### D4 — Archive format (resolved)
 
-- **D4 — Archive format:** select the serialized codec and define whether unknown archive/rules versions are rejected or migrated. Keep archive format and protocol versions independent.
+Use UTF-8 JSON as the portable archive codec, represented by a `GameArchive` envelope with independent `format_version` and `rules_version` fields. The first supported values are both `1`; archive and rules versions are independent of the network protocol version. Reject unsupported format or rules versions and malformed JSON. Do not attempt automatic migration; any future migration must be explicit and separately reviewed.
 
-**Exit criteria:** these boundaries are recorded in crate rustdoc and the relevant protocol documentation before archive or network formats are treated as stable.
+Archives contain the private initial deployments and accepted actions. Restore only by validating the deployments with `BoardState::setup` and replaying every action; never deserialize an unchecked `BoardState`. Keep JSON encoding and decoding at the persistence boundary rather than adding JSON parsing to rule execution. Document the archive schema and validation errors in public Rustdoc before treating format version 1 as stable.
+
+**Phase 0 exit criteria:** D1–D4 are resolved here, and the protocol crate documents the current exact-version/no-negotiation policy. Before any proposed action or archive format becomes a stable public API, document its implemented schema, versioning, and errors in the relevant crate Rustdoc. The current protocol and archive format remain at their existing state until their implementation slices are delivered.
 
 ## Phase 1: Add a unified action model and resignation
 
@@ -185,7 +187,7 @@ After core replay behavior is stable, have each `Room` retain a recorder alongsi
 
 #### P3-S1: Define versioned archive format
 
-Use the replayable record as the first portable save format rather than serializing `BoardState` directly. Add a versioned `GameArchive` wrapper with a documented codec contract. Keep codec choice outside rule execution where possible; serde types may be used for data shape, while applications choose JSON or another storage format. Specify rules-version behavior without serializing unchecked `BoardState`.
+Use the replayable record as the first portable save format rather than serializing `BoardState` directly. Add a versioned `GameArchive` JSON envelope with independent format and rules versions, both initially `1`. Reject unknown versions and malformed input; provide no implicit migrations. Keep JSON encoding and decoding at the persistence boundary, outside rule execution.
 
 ### Restore flow
 
@@ -266,7 +268,6 @@ Use a seeded RNG in tests (for example `rand::rngs::StdRng` with `SeedableRng`) 
 
 ## Risks and open decisions
 
-- **D4, archive compatibility:** choose codec and reject/migrate policy for unknown archive/rules versions before P3-S1.
 - **Replay cost:** use the action log as the reference behavior; add checkpoints only if replay performance is measured to require them.
 - **Durability:** server rooms remain in memory. Durable recovery, room credentials, and storage lifecycle need separate scope and design.
 
