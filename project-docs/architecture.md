@@ -217,6 +217,7 @@ These are current architectural choices; this section summarizes rationale and i
 | --- | --- |
 | **Adjutant / arbiter** | The referee role that privately resolves challenges; in network play, `gotg-server` performs this role. |
 | **Challenge** | A move onto an opposing piece's square, immediately resolved using both hidden ranks. |
+| **Deployment** | In game-setup contexts, arrangement of a player's roster on their home-zone squares. Elsewhere, use the surrounding context to distinguish software or infrastructure deployment. |
 | **Flag grace** | The opponent's final turn to challenge a Flag that reached the far back rank while an enemy piece was adjacent. |
 | **Hot-seat** | Local two-player play on one device, with a private handoff between players. |
 | **Player view** | A board snapshot addressed to one player, with that player's ranks visible and all opposing ranks masked. |
