@@ -68,7 +68,7 @@ Before implementation, settle and document these decisions:
 - Replay recomputes every outcome from the setup and actions. Stored or received claimed outcomes are never trusted as a substitute for running the rules.
 - Public history is a projection. It may include actor, move coordinates, public challenge result, removed opaque piece IDs, draw decisions, and game result, but never hidden rank identities.
 - The first persistence deliverable is an importable/exportable match archive. Durable `RoomManager` recovery, credential persistence, and deployment of a database are separate server work.
-- Adding resignation changes protocol behavior. Coordinate server and client releases and use a protocol version bump if old clients cannot safely decode the new terminal reason or command. Do not silently change version 1 semantics.
+- Adding resignation changes protocol behavior. The resignation command and terminal reason require protocol version 2; do not silently change version 1 semantics.
 
 ### D1 — Transition API (resolved)
 
@@ -78,9 +78,14 @@ Add `BoardState::apply_action(GameAction) -> Result<GameTransition, GameError>`.
 
 Keep the existing `move_piece`, `offer_draw`, and `respond_draw` signatures as compatibility wrappers over `apply_action`. `move_piece` continues returning only the optional challenge result, while the draw wrappers continue returning `Result<(), GameError>`. All validation and mutation live in the canonical action path.
 
+### D2 — Wire compatibility (resolved)
+
+Represent resignation with a new `ClientCommand::Resign` command and `GameOverReason::Resigned` terminal result in protocol version 2. The current protocol accepts one exact version and has no version negotiation, so the server and each participating network client must use releases that support protocol version 2. Version 1 peers are incompatible with this feature and are rejected; do not add dual-version support as part of this plan. Coordinate the server and selected client releases. The application package version for that release will be assigned when implementation is scheduled; the wire compatibility floor is protocol version 2.
+
+Keep `PROTOCOL_VERSION` at 1 until the protocol change is implemented. Update the constant and protocol fixtures together in P1-S2.
+
 ### Remaining open decisions
 
-- **D2 — Wire compatibility:** decide the protocol version and minimum compatible server/client versions for resignation.
 - **D3 — Frontend scope:** name which reference client(s), if any, will expose a resignation control. Protocol/core support does not require every client to expose the same UI.
 - **D4 — Archive format:** select the serialized codec and define whether unknown archive/rules versions are rejected or migrated. Keep archive format and protocol versions independent.
 
@@ -258,7 +263,6 @@ Use a seeded RNG in tests (for example `rand::rngs::StdRng` with `SeedableRng`) 
 
 ## Risks and open decisions
 
-- **D2, protocol compatibility:** settle the protocol version and supported client/server matrix before P1-S2.
 - **D3, client selection:** choose which reference client(s) receive resignation controls before P1-S3; feature parity is not assumed.
 - **D4, archive compatibility:** choose codec and reject/migrate policy for unknown archive/rules versions before P3-S1.
 - **Replay cost:** use the action log as the reference behavior; add checkpoints only if replay performance is measured to require them.

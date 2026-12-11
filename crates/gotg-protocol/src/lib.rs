@@ -3,6 +3,10 @@
 //! Messages use a top-level numeric `version`; clients should reject versions
 //! they do not support rather than guessing at a payload shape. This crate also
 //! re-exports the player-view domain types used inside events.
+//! The protocol currently accepts one exact version and does not negotiate
+//! versions. Changes that old peers cannot decode require a protocol version
+//! bump and coordinated server/client releases; unsupported versions are
+//! rejected.
 //!
 //! # Example
 //!
