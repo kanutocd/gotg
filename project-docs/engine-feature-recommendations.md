@@ -42,24 +42,25 @@ These topics were deliberately deferred from MVP 2. They are not rejected or dec
 
 ## Follow-up findings for the next MVP sketch
 
-The items below were identified after the MVP 2 plan was marked complete. They are candidates for a future implementation plan, not additions to the completed plan.
+The items below were identified after the MVP 2 plan was marked complete. They were not retroactively added to that completed plan.
 
-### Fix before calling the current multiplayer baseline sound
+### Multiplayer baseline hardening
 
-These are implementation defects or reliability gaps, rather than new engine features:
+The three concrete protocol and reconnect gaps have since been fixed:
 
-- **Web room creation uses the wrong protocol version.** [`ui.js`](../crates/gotg-web/web/ui.js) sends version 1 when creating a room, while [`RoomManager::create`](../crates/gotg-server/src/lib.rs) accepts only the current protocol version, which is 2. This breaks web-client room creation; joining an existing room uses a separate request path.
-- **The health endpoint reports stale protocol metadata.** [`health()`](../crates/gotg-server/src/main.rs) reports protocol version 1 although [`PROTOCOL_VERSION`](../crates/gotg-protocol/src/lib.rs) is 2. Monitoring and diagnostics can therefore report the wrong version.
-- **Native clients do not clearly detect or recover from a dropped WebSocket.** The [`NetworkConnection` worker](../crates/gotg-client/src/lib.rs) exits on socket closure without emitting a connection-closed event. The server accepts reconnects with the room token while the room remains in memory, but the native clients do not automatically reconnect or present a timely disconnected state.
-- **Add behavioral coverage for the web create-room flow.** CI checks `ui.js` syntax, but that does not catch a protocol-version mismatch between the browser host and server.
+- Web room creation now gets its versioned request from [`WebGame::create_room_request_json`](../crates/gotg-web/src/lib.rs), covered by a Rust test; the browser create flow uses that helper.
+- The server health response now reports [`PROTOCOL_VERSION`](../crates/gotg-protocol/src/lib.rs), with a regression test.
+- Native [`NetworkConnection`](../crates/gotg-client/src/lib.rs) sessions now retry WebSocket connections, expose connection state, pause commands until a fresh server event arrives, and do not replay uncertain actions. TUI and desktop clients restore a deployment only when the server requests it again.
 
-### Strong MVP 2 product candidates
+These changes address protocol metadata and transient native socket loss. They do not provide durable room recovery if the server process or in-memory room is lost.
 
-These build on delivered engine APIs and belong in the server or client product layers:
+### Product candidates carried into MVP 3 planning
 
-- **Player-facing match history and replay.** The core can record, replay, archive, and redact match history, but the server has no history endpoint and the clients have no saved-history or playback flow. Decide whether to provide local export/import, server-hosted history, or both. Archives contain hidden deployments and require strict privacy controls. Replay and match-history features are also advertised by [Henerals](https://henerals.com/) and [Game of the Generals Mobile](https://apps.apple.com/us/app/game-of-the-generals-mobile/id1538299546).
-- **Saved deployment formations.** The clients can randomize a deployment but cannot save and reuse a player's custom layout. Start with local, user-controlled storage if useful; keep roster and position validation in `gotg-core`. [Henerals](https://henerals.com/) advertises saved formations, and [Game of the Generals Mobile](https://play.google.com/store/apps/details?id=com.mawkins.gotg) lists army settings.
-- **Optional time controls.** Timed modes could reduce stalled online matches and give players a choice of pace. Make clock rules explicit and server-authoritative, and keep them out of classic play unless selected. [Henerals](https://henerals.com/) currently presents Blitz, Rapid, and Classic modes with different durations.
+These candidates build on delivered engine APIs and are proposed for a separate milestone plan in [GotG Engine Feature Recommendations — MVP 3](engine-feature-recommendations-mvp3.md):
+
+- Player-facing match history and replay, using per-player redacted histories rather than private authoritative archives. Replay and match-history features are also advertised by [Henerals](https://henerals.com/) and [Game of the Generals Mobile](https://apps.apple.com/us/app/game-of-the-generals-mobile/id1538299546).
+- Saved deployment formations with local, user-controlled storage and core validation. [Henerals](https://henerals.com/) advertises saved formations, and [Game of the Generals Mobile](https://play.google.com/store/apps/details?id=com.mawkins.gotg) lists army settings.
+- Optional time controls, still deferred. They could reduce stalled online matches, but need explicit server-authoritative rules and must remain separate from classic play. [Henerals](https://henerals.com/) currently presents Blitz, Rapid, and Classic modes with different durations.
 
 ### Nice later, outside the engine
 
