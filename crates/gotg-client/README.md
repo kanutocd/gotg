@@ -18,8 +18,9 @@ gotg-protocol = "0.1"
 ## Start a local session
 
 Build deployments with `HotSeatSetup` and `place_deployment_piece`, or fill an
-army with `randomize_deployment`. Once both deployments are complete, create a
-session:
+army with `randomize_deployment`. For seeded, reproducible layouts, pass an RNG
+to `randomize_deployment_with_rng`. Once both deployments are complete, create
+a session:
 
 ```rust,ignore
 let session = ClientSession::hot_seat(white, black, Player::White)?;

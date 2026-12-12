@@ -23,8 +23,8 @@ use gotg_core::{
 use gotg_protocol::{
     ClientCommand, ClientMessage, DeploymentPiece, ServerEvent, ServerMessage, PROTOCOL_VERSION,
 };
-use rand::seq::SliceRandom;
 use rand::thread_rng;
+use rand::{seq::SliceRandom, Rng};
 #[cfg(not(target_arch = "wasm32"))]
 use std::io::{Read, Write};
 #[cfg(not(target_arch = "wasm32"))]
@@ -104,8 +104,34 @@ pub fn place_deployment_piece(
 /// Randomly completes a player's deployment while preserving any pieces already placed.
 ///
 /// Uses the platform RNG and fills remaining roster entries into open home
-/// squares. Existing placements are preserved.
+/// squares. Existing placements are preserved. Use
+/// [`randomize_deployment_with_rng`] when reproducible output is needed.
 pub fn randomize_deployment(deployments: &mut [Vec<DeploymentPiece>; 2], player: Player) {
+    let mut rng = thread_rng();
+    randomize_deployment_with_rng(deployments, player, &mut rng);
+}
+
+/// Randomly completes a deployment using the caller-provided random generator.
+///
+/// For the same valid partial deployment and same initial RNG state, this
+/// produces the same completed army. Existing pieces and positions are kept;
+/// missing roster entries are shuffled into unoccupied home-zone squares.
+///
+/// # Example
+///
+/// ```ignore
+/// use gotg_client::randomize_deployment_with_rng;
+/// use rand::{rngs::StdRng, SeedableRng};
+///
+/// let mut deployments = [Vec::new(), Vec::new()];
+/// let mut rng = StdRng::seed_from_u64(42);
+/// randomize_deployment_with_rng(&mut deployments, gotg_core::Player::White, &mut rng);
+/// ```
+pub fn randomize_deployment_with_rng<R: Rng + ?Sized>(
+    deployments: &mut [Vec<DeploymentPiece>; 2],
+    player: Player,
+    rng: &mut R,
+) {
     let army = &mut deployments[usize::from(player == Player::Black)];
     let mut remaining_pieces = ROSTER.to_vec();
     for placed in army.iter() {
@@ -121,9 +147,8 @@ pub fn randomize_deployment(deployments: &mut [Vec<DeploymentPiece>; 2], player:
         .flat_map(|row| (0..9).map(move |col| Position { row, col }))
         .filter(|position| army.iter().all(|placed| placed.position != *position))
         .collect();
-    let mut rng = thread_rng();
-    remaining_pieces.shuffle(&mut rng);
-    open_squares.shuffle(&mut rng);
+    remaining_pieces.shuffle(rng);
+    open_squares.shuffle(rng);
     army.extend(
         remaining_pieces
             .into_iter()
@@ -721,6 +746,31 @@ mod tests {
 
         assert_eq!(deployments[0].len(), ARMY.len());
         assert!(deployments[0].contains(&original));
+        assert!(gotg_core::validate_deployment(
+            Player::White,
+            &deployments[0]
+                .iter()
+                .map(|piece| (piece.piece, piece.position))
+                .collect::<Vec<_>>()
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn rng_injected_random_deployment_completes_a_valid_army() {
+        use rand::{rngs::StdRng, SeedableRng};
+
+        let mut deployments = [Vec::new(), Vec::new()];
+        let original = DeploymentPiece {
+            piece: ARMY[0],
+            position: Position { row: 0, col: 0 },
+        };
+        deployments[0].push(original.clone());
+        let mut rng = StdRng::seed_from_u64(17);
+        randomize_deployment_with_rng(&mut deployments, Player::White, &mut rng);
+
+        assert_eq!(deployments[0].len(), ARMY.len());
+        assert_eq!(deployments[0][0], original);
         assert!(gotg_core::validate_deployment(
             Player::White,
             &deployments[0]

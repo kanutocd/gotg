@@ -25,7 +25,7 @@ This is the same MVP 1 baseline described in [the project architecture](architec
 - `gotg-core::GameArchive` defines a versioned private JSON envelope and restores through setup validation plus complete action replay; it never trusts a serialized board.
 - `gotg-core::PlayerView::legal_move_destinations` provides redacted, view-based move guidance; `gotg-client::is_legal_move_destination` delegates to that core query.
 - `gotg-server::RoomManager` keeps live rooms in memory. Reconnect tokens and board state are held in the room object; there is no durable room storage.
-- `gotg-client::is_legal_move_destination` provides view-based UI guidance. `randomize_deployment` uses the platform RNG and has no reproducible RNG-taking entry point.
+- `gotg-client::is_legal_move_destination` provides view-based UI guidance; deployment randomization has both a platform-RNG convenience function and an RNG-injected entry point.
 - The TUI, desktop, and web reference clients now expose confirmed resignation in hot-seat and network sessions.
 
 ## Scope
@@ -298,5 +298,7 @@ Use a seeded RNG in tests (for example `rand::rngs::StdRng` with `SeedableRng`) 
 - **P3-S2 complete:** archives now restore into a live recorder only after version, setup, and full action-log validation; coverage includes recoverable states, all terminal outcomes, and tampered inputs.
 - **P4-S1 complete:** added a core view-based destination query with occupancy-only opponent classification and authoritative move-parity/privacy tests.
 - **P4-S2 complete:** the shared client helper now delegates to the core query, with parity coverage across sources, board coordinates, and interaction states.
+- **P5-S1 complete:** added `randomize_deployment_with_rng`; the existing helper now delegates using the platform RNG.
+- **P5-S2 not started:** seeded reproducibility and native/Wasm target verification remain.
 - Mark a feature implemented only after code and completion checks have been verified.
 - Update the architecture only if delivered changes alter durable system boundaries or decisions. Do not add links from the architecture to this plan.
