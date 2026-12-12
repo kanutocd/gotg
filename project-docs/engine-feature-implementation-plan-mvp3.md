@@ -1,8 +1,8 @@
 # GotG Engine Feature Implementation Plan — MVP 3
 
-> **PROPOSED — TARGET: MVP 3**
+> **IN PROGRESS — TARGET: MVP 3, PHASE 1**
 >
-> This plan proposes player-facing continuity and review features. It is not implemented behavior or a release commitment. It follows the reusable structure in [the implementation plan template](implementation-plan-template.md).
+> Phase 1 implementation has begun. The later phases remain proposed work, not implemented behavior or a release commitment. This plan follows the reusable structure in [the implementation plan template](implementation-plan-template.md).
 
 ## Goal
 
@@ -12,7 +12,8 @@ Give players a lightweight way to reuse their own formations and revisit complet
 
 - `gotg-core` validates deployments and provides `GameRecorder`, `GameRecord`, `GameArchive`, and player-specific `PublicGameHistory` projections. Private records and archives include both complete deployments and must not be sent to a player.
 - `gotg-server` owns active room recorders and emits player-specific views and public challenge results. Its room state is in memory. The protocol has no completed-history event, and clients do not have a match-library flow.
-- `gotg-web` supports local and network matches, but does not persist formations or completed matches.
+- `gotg-client` now provides a versioned `SavedFormation` value that uses core setup validation for exact roster, unique square, bounds, and home-zone checks.
+- `gotg-web` now saves, loads, repositions, overwrites, and deletes formations in browser local storage. The local store is untrusted input and is validated before a formation is applied. Completed match histories are not yet persisted.
 - The native TUI and desktop clients are independent reference clients. MVP 3 uses the web client as the first delivery target; it does not require native feature parity.
 - MVP 2 is complete and remains labeled complete. This proposal does not revise its scope or status.
 
@@ -59,6 +60,8 @@ The history event should carry replay data sufficient to render the public views
 ## Implementation phases
 
 ### Phase 1: Saved formation format and web storage
+
+**Status: Implementation delivered; browser interaction verification remains outstanding.**
 
 - **Changes:** Define a versioned formation JSON shape containing a display name and the player's own deployment. Add validation on load/use, local browser persistence, and web controls to save the current complete deployment, choose a saved formation, overwrite it, and delete it. Allow export/import only if it can use the same validated format without expanding the UI flow substantially.
 - **Dependencies:** None. Reuse existing roster and setup validation.
@@ -110,4 +113,6 @@ Do not claim cloud backup or cross-device history. If persistence is cleared or 
 
 ## Status updates
 
-This plan remains proposed until implementation begins. Update its status and phase progress during delivery. Mark it implemented only after every in-scope acceptance criterion and verification has passed. Update [the architecture](architecture.md) only if delivered behavior changes durable system boundaries or decisions.
+Phase 1 now has a versioned shared format, core-backed validation, web storage controls, and Rust tests for validation and controller flows. `cargo test -p gotg-client -p gotg-web`, focused Clippy, Wasm checks, JavaScript syntax checks, and the web build have passed. The browser acceptance flow for save/reload/select/overwrite/delete still needs an interactive browser run before Phase 1 can be marked complete.
+
+Update this status and phase progress during delivery. Mark a phase implemented only after every in-scope acceptance criterion and verification has passed. Update [the architecture](architecture.md) only if delivered behavior changes durable system boundaries or decisions.
