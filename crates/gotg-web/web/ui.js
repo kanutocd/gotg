@@ -13,7 +13,9 @@ const shortNames = {
 };
 const app = document.querySelector("#app");
 const notice = document.querySelector("#notice");
+const formationsStorageKey = "gotg.saved-formations.v1";
 let selected = null;
+let selectedDeployment = null;
 let activeDrag = null;
 let suppressClickAfterDrag = false;
 let socket = null;
@@ -25,6 +27,21 @@ const game = new WebGame();
 render();
 
 function state() { return JSON.parse(game.state_json()); }
+function readSavedFormations() {
+  const raw = window.localStorage.getItem(formationsStorageKey);
+  if (raw === null) return [];
+  const saved = JSON.parse(raw);
+  if (!Array.isArray(saved)) throw new Error("Saved formations storage has an invalid format.");
+  return saved;
+}
+function writeSavedFormations(formations) {
+  window.localStorage.setItem(formationsStorageKey, JSON.stringify(formations));
+}
+function selectedFormationIndex(select) {
+  if (!select || select.value === "") return null;
+  const index = Number(select.value);
+  return Number.isInteger(index) ? index : null;
+}
 async function connectNetwork(server, firstPlayer, room) {
   try {
     notice.textContent = "Connecting to server…";
@@ -103,6 +120,7 @@ function boardMarkup(view, deployment, cursor = null) {
 }
 function render() {
   const current = state();
+  if (current.phase !== "deploy") selectedDeployment = null;
   if (current.phase !== "playing") selected = null;
   notice.textContent = current.notice;
   app.setAttribute("aria-busy", "false");
@@ -117,9 +135,147 @@ function render() {
     app.innerHTML = `<section class="handoff"><h2>Pass the device to ${current.player}</h2><p>The board and ranks are covered until the next player is ready.</p><button class="primary" id="ready">Ready — reveal my view</button></section>`;
     app.querySelector("#ready").addEventListener("click", () => { game.ready(); render(); });
   } else if (current.phase === "deploy") {
-    app.innerHTML = `<section class="match"><div class="board-wrap">${boardMarkup(null, current.deployment)}</div><aside class="side-panel"><h2>${current.player} deployment</h2><p>Your layout stays private.</p><img class="piece-preview" src="${assets}GotG-${pieceFiles[current.next_piece] ?? "001"}${current.player === "White" ? "W" : "B"}.svg" alt="Current piece" onerror="this.hidden=true"/><p>Next: <strong>${current.next_piece ?? "Complete"}</strong></p><p>${current.placed} of 21 placed</p>${current.network ? `<p>Room code: <strong>${escapeHtml(roomCode)}</strong></p>` : ""}<button id="random-deploy">Randomize remaining pieces</button><p class="notice">Click an empty square in your three home rows.</p></aside></section>`;
-    app.querySelector("#random-deploy").addEventListener("click", () => { game.random_deploy(); flushOutgoing(); render(); });
-    app.querySelectorAll(".square").forEach((button) => button.addEventListener("click", () => { game.deploy(Number(button.dataset.row), Number(button.dataset.col)); flushOutgoing(); render(); }));
+    let formations = [];
+    let storageError = "";
+    try {
+      formations = readSavedFormations();
+    } catch (error) {
+      storageError = error.message ?? String(error);
+    }
+    const complete = current.placed === 21;
+    const savedOptions = formations.map((formation, index) => {
+      const name = typeof formation?.name === "string" ? formation.name : `Invalid formation ${index + 1}`;
+      return `<option value="${index}">${escapeHtml(name)}</option>`;
+    }).join("");
+    app.innerHTML = `<section class="match">
+      <div class="board-wrap">${boardMarkup(null, current.deployment, selectedDeployment)}</div>
+      <aside class="side-panel">
+        <h2>${current.player} deployment</h2>
+        <p>Your layout stays private. Saved formations stay in this browser.</p>
+        <img class="piece-preview" src="${assets}GotG-${pieceFiles[current.next_piece] ?? "001"}${current.player === "White" ? "W" : "B"}.svg" alt="Current piece" onerror="this.hidden=true" ${complete ? "hidden" : ""}/>
+        <p>Next: <strong>${current.next_piece ?? "Complete"}</strong></p>
+        <p>${current.placed} of 21 placed</p>
+        ${current.network ? `<p>Room code: <strong>${escapeHtml(roomCode)}</strong></p>` : ""}
+        <button id="random-deploy" ${complete ? "disabled" : ""}>Randomize remaining pieces</button>
+        <p class="notice">${complete ? "Select a piece and an empty home square to adjust this formation." : "Click an empty square in your three home rows."}</p>
+        <section class="formation-controls">
+          <h3>Saved formations</h3>
+          ${storageError ? `<p role="alert">Could not read saved formations: ${escapeHtml(storageError)}</p><button id="reset-formations">Clear unreadable saved data</button>` : ""}
+          <div class="controls">
+            <label>Use a saved formation<select id="saved-formation"><option value="">Choose a formation</option>${savedOptions}</select></label>
+            <button id="load-formation" ${!formations.length || storageError ? "disabled" : ""}>Load</button>
+            <button id="delete-formation" ${!formations.length || storageError ? "disabled" : ""}>Delete</button>
+          </div>
+          <div class="controls">
+            <label>Formation name<input id="formation-name" maxlength="48" autocomplete="off" /></label>
+            <button id="save-formation" ${!complete || storageError ? "disabled" : ""}>Save as new</button>
+            <button id="overwrite-formation" ${!complete || !formations.length || storageError ? "disabled" : ""}>Overwrite selected</button>
+          </div>
+        </section>
+        <button class="primary" id="continue-deployment" ${!complete ? "disabled" : ""}>Continue</button>
+      </aside>
+    </section>`;
+    const selectedFormation = () => {
+      const index = selectedFormationIndex(app.querySelector("#saved-formation"));
+      return index !== null && index < formations.length ? index : null;
+    };
+    const fail = (error) => {
+      game.set_notice(error.message ?? String(error));
+      render();
+    };
+    app.querySelector("#reset-formations")?.addEventListener("click", () => {
+      if (!window.confirm("Clear unreadable saved formation data from this browser?")) return;
+      try {
+        window.localStorage.removeItem(formationsStorageKey);
+        game.set_notice("Unreadable saved formation data was cleared.");
+        render();
+      } catch (error) {
+        fail(error);
+      }
+    });
+    app.querySelector("#random-deploy").addEventListener("click", () => {
+      game.random_deploy();
+      render();
+    });
+    app.querySelectorAll(".square").forEach((button) => button.addEventListener("click", () => {
+      const row = Number(button.dataset.row), col = Number(button.dataset.col);
+      if (complete) {
+        const piece = current.deployment.find((item) => item.position.row === row && item.position.col === col);
+        if (!selectedDeployment) {
+          if (piece) {
+            selectedDeployment = { row, col };
+            game.set_notice("Piece selected. Choose an empty square in your home rows.");
+          }
+        } else if (piece) {
+          selectedDeployment = { row, col };
+          game.set_notice("Piece selected. Choose an empty square in your home rows.");
+        } else {
+          game.move_deployment_piece(selectedDeployment.row, selectedDeployment.col, row, col);
+          selectedDeployment = null;
+        }
+      } else {
+        game.deploy(row, col);
+      }
+      render();
+    }));
+    app.querySelector("#load-formation").addEventListener("click", () => {
+      const index = selectedFormation();
+      if (index === null) return;
+      try {
+        game.load_formation_json(JSON.stringify(formations[index]));
+        selectedDeployment = null;
+        render();
+      } catch (error) {
+        fail(error);
+      }
+    });
+    app.querySelector("#save-formation").addEventListener("click", () => {
+      try {
+        const name = app.querySelector("#formation-name").value.trim();
+        const saved = readSavedFormations();
+        if (saved.some((formation) => typeof formation?.name === "string" && formation.name.toLocaleLowerCase() === name.toLocaleLowerCase())) {
+          throw new Error("A formation with that name already exists. Choose another name or overwrite the selected formation.");
+        }
+        saved.push(JSON.parse(game.save_formation_json(name)));
+        writeSavedFormations(saved);
+        game.set_notice(`Saved formation “${name}” in this browser.`);
+        render();
+      } catch (error) {
+        fail(error);
+      }
+    });
+    app.querySelector("#overwrite-formation").addEventListener("click", () => {
+      try {
+        const index = selectedFormation();
+        if (index === null) throw new Error("Choose a saved formation to overwrite.");
+        const name = app.querySelector("#formation-name").value.trim() || formations[index].name;
+        const duplicate = formations.some((formation, otherIndex) => otherIndex !== index && typeof formation?.name === "string" && formation.name.toLocaleLowerCase() === name.toLocaleLowerCase());
+        if (duplicate) throw new Error("Another formation already uses that name.");
+        formations[index] = JSON.parse(game.save_formation_json(name));
+        writeSavedFormations(formations);
+        game.set_notice(`Updated saved formation “${name}”.`);
+        render();
+      } catch (error) {
+        fail(error);
+      }
+    });
+    app.querySelector("#delete-formation").addEventListener("click", () => {
+      try {
+        const index = selectedFormation();
+        if (index === null) throw new Error("Choose a saved formation to delete.");
+        const [deleted] = formations.splice(index, 1);
+        writeSavedFormations(formations);
+        game.set_notice(`Deleted saved formation “${String(deleted?.name ?? "Invalid formation")}".`);
+        render();
+      } catch (error) {
+        fail(error);
+      }
+    });
+    app.querySelector("#continue-deployment").addEventListener("click", () => {
+      game.continue_deployment();
+      flushOutgoing();
+      render();
+    });
   } else if (current.phase === "waiting") {
     app.innerHTML = `<section class="handoff"><h2>Waiting for the other player</h2><p>Room code: <strong>${escapeHtml(roomCode)}</strong></p><p>${escapeHtml(current.notice)}</p></section>`;
   } else {

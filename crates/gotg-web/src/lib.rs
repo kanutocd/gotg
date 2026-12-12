@@ -17,7 +17,7 @@
 
 use gotg_client::{
     is_legal_move_destination, place_deployment_piece, randomize_deployment, ClientSession,
-    ClientStatus, DeploymentError, HotSeatSetup,
+    ClientStatus, DeploymentError, HotSeatSetup, SavedFormation,
 };
 use gotg_protocol::{
     ChallengeResult, ClientCommand, CreateRoomRequest, Player, Position, ViewGameState,
@@ -47,6 +47,7 @@ pub struct WebGame {
     notice: String,
     network_mode: bool,
     outgoing: Option<String>,
+    last_deployment_player: Option<Player>,
 }
 
 #[wasm_bindgen]
@@ -61,6 +62,7 @@ impl WebGame {
             notice: "Choose a first player to begin.".into(),
             network_mode: false,
             outgoing: None,
+            last_deployment_player: None,
         }
     }
 
@@ -84,6 +86,11 @@ impl WebGame {
     /// Starts local hot-seat setup. The string `black` selects Black; other
     /// values select White. White deploys first.
     pub fn start(&mut self, first_player: &str) {
+        self.setup.deployments = [Vec::with_capacity(21), Vec::with_capacity(21)];
+        self.session = None;
+        self.network_mode = false;
+        self.outgoing = None;
+        self.last_deployment_player = None;
         self.setup.first_player = if first_player.eq_ignore_ascii_case("black") {
             Player::Black
         } else {
@@ -105,6 +112,7 @@ impl WebGame {
         };
         self.network_mode = true;
         self.setup.deployments = [Vec::with_capacity(21), Vec::with_capacity(21)];
+        self.last_deployment_player = None;
         self.session = Some(ClientSession::network(player));
         self.screen = Screen::Deploy(player);
         self.notice = format!("Connected as {player:?}. Deploy privately.");
@@ -178,7 +186,8 @@ impl WebGame {
                 let placed = self.setup.deployments[player_index(player)].len();
                 self.notice = format!("Placed {} of 21: {piece:?}.", placed);
                 if placed == ROSTER.len() {
-                    self.finish_deployment(player);
+                    self.last_deployment_player = Some(player);
+                    self.notice = "Deployment complete. Save it or continue.".into();
                 }
             }
         }
@@ -191,13 +200,103 @@ impl WebGame {
             return;
         };
         randomize_deployment(&mut self.setup.deployments, player);
-        self.finish_deployment(player);
+        self.last_deployment_player = Some(player);
+        self.notice = "Deployment complete. Save it or continue.".into();
+    }
+
+    /// Moves a placed piece to another empty square in the active player's home zone.
+    pub fn move_deployment_piece(&mut self, from_row: u8, from_col: u8, to_row: u8, to_col: u8) {
+        let Screen::Deploy(player) = self.screen else {
+            self.notice = "Deployment editing is not active.".into();
+            return;
+        };
+        let (Some(from), Some(to)) = (
+            Position::new(from_row, from_col),
+            Position::new(to_row, to_col),
+        ) else {
+            self.notice = "Choose valid board squares.".into();
+            return;
+        };
+        let in_home = match player {
+            Player::White => to.row <= 2,
+            Player::Black => to.row >= 5,
+        };
+        let army = &mut self.setup.deployments[player_index(player)];
+        let Some(piece_index) = army.iter().position(|placed| placed.position == from) else {
+            self.notice = "Select one of your deployed pieces.".into();
+            return;
+        };
+        if !in_home {
+            self.notice = "Keep every piece in your three home rows.".into();
+            return;
+        }
+        if army.iter().any(|placed| placed.position == to) {
+            self.notice = "That square is occupied. Choose an empty home square.".into();
+            return;
+        }
+        army[piece_index].position = to;
+        self.last_deployment_player = Some(player);
+        self.notice = "Formation updated. Save it or continue.".into();
+    }
+
+    /// Loads and validates a saved formation for the active deployment.
+    ///
+    /// Invalid or incompatible data leaves the current deployment unchanged.
+    pub fn load_formation_json(&mut self, formation_json: &str) -> Result<(), JsValue> {
+        const MAX_FORMATION_JSON_BYTES: usize = 16 * 1024;
+        if formation_json.len() > MAX_FORMATION_JSON_BYTES {
+            return Err(JsValue::from_str("Saved formation file is too large."));
+        }
+        let Screen::Deploy(player) = self.screen else {
+            return Err(JsValue::from_str("Deployment is not active."));
+        };
+        let formation: SavedFormation = serde_json::from_str(formation_json)
+            .map_err(|error| JsValue::from_str(&format!("Invalid saved formation: {error}")))?;
+        formation
+            .validate_for(player)
+            .map_err(|error| JsValue::from_str(&error.to_string()))?;
+        self.setup.deployments[player_index(player)] = formation.pieces().to_vec();
+        self.last_deployment_player = Some(player);
+        self.notice = format!(
+            "Loaded {:?}. You can adjust its layout, save it, or continue.",
+            formation.name()
+        );
+        Ok(())
+    }
+
+    /// Encodes the last complete deployment as a validated, versioned JSON formation.
+    pub fn save_formation_json(&self, name: &str) -> Result<String, JsValue> {
+        let player = self
+            .last_deployment_player
+            .ok_or_else(|| JsValue::from_str("Complete a deployment before saving it."))?;
+        let formation = SavedFormation::new(
+            name,
+            self.setup.deployments[player_index(player)].clone(),
+            player,
+        )
+        .map_err(|error| JsValue::from_str(&error.to_string()))?;
+        serde_json::to_string(&formation)
+            .map_err(|error| JsValue::from_str(&format!("Could not encode formation: {error}")))
+    }
+
+    /// Continues after a complete deployment has been reviewed or saved.
+    pub fn continue_deployment(&mut self) {
+        let Screen::Deploy(player) = self.screen else {
+            self.notice = "Deployment is not active.".into();
+            return;
+        };
+        if self.setup.deployments[player_index(player)].len() != ROSTER.len() {
+            self.notice = "Place all 21 pieces before continuing.".into();
+            return;
+        }
+        self.submit_deployment(player);
     }
 
     /// Confirms the current handoff or advances local setup to its next stage.
     pub fn ready(&mut self) {
         match self.screen {
             Screen::Handoff(Player::Black, true) => {
+                self.last_deployment_player = None;
                 self.screen = Screen::Deploy(Player::Black);
                 self.notice = "Deploy Black's army in rows 5–7.".into();
             }
@@ -298,7 +397,8 @@ impl WebGame {
 }
 
 impl WebGame {
-    fn finish_deployment(&mut self, player: Player) {
+    fn submit_deployment(&mut self, player: Player) {
+        self.last_deployment_player = Some(player);
         if self.network_mode {
             let message = gotg_protocol::ClientMessage {
                 version: gotg_protocol::PROTOCOL_VERSION,
@@ -435,12 +535,14 @@ mod tests {
                 game.deploy(row, col);
             }
         }
+        game.continue_deployment();
         game.ready();
         for row in 5..8 {
             for col in 0..7 {
                 game.deploy(row, col);
             }
         }
+        game.continue_deployment();
         assert!(matches!(game.screen, Screen::Handoff(Player::White, true)));
         game.ready();
         game.ready();
@@ -475,6 +577,9 @@ mod tests {
         let mut game = WebGame::new();
         game.start_network("White");
         game.random_deploy();
+        assert_eq!(game.screen, Screen::Deploy(Player::White));
+        assert!(game.take_outgoing().is_empty());
+        game.continue_deployment();
         assert_eq!(game.screen, Screen::Waiting);
         let message: gotg_protocol::ClientMessage =
             serde_json::from_str(&game.take_outgoing()).expect("versioned deployment command");
@@ -493,12 +598,14 @@ mod tests {
                 game.deploy(row, col);
             }
         }
+        game.continue_deployment();
         game.ready();
         for row in 5..8 {
             for col in 0..7 {
                 game.deploy(row, col);
             }
         }
+        game.continue_deployment();
         game.ready();
         game.ready();
         game.resign();
@@ -516,6 +623,67 @@ mod tests {
             .iter()
             .filter(|piece| piece["owner"] == "Black")
             .all(|piece| piece["piece"]["visibility"] == "hidden"));
+    }
+
+    #[test]
+    fn saved_formation_can_be_loaded_adjusted_and_saved_again() {
+        let mut game = WebGame::new();
+        game.start_network("White");
+        game.random_deploy();
+        let saved = game
+            .save_formation_json("Opening")
+            .expect("complete deployment saves");
+        let original: SavedFormation = serde_json::from_str(&saved).expect("saved JSON");
+        original
+            .validate_for(Player::White)
+            .expect("saved army is valid");
+
+        let mut reloaded = WebGame::new();
+        reloaded.start_network("White");
+        reloaded
+            .load_formation_json(&saved)
+            .expect("load valid formation");
+        assert_eq!(reloaded.screen, Screen::Deploy(Player::White));
+        assert!(reloaded.take_outgoing().is_empty());
+
+        let from = original.pieces()[0].position;
+        let to = Position {
+            row: from.row,
+            col: (from.col + 1) % 9,
+        };
+        if original.pieces().iter().any(|piece| piece.position == to) {
+            let empty = (0..3)
+                .flat_map(|row| (0..9).map(move |col| Position { row, col }))
+                .find(|candidate| {
+                    original
+                        .pieces()
+                        .iter()
+                        .all(|piece| piece.position != *candidate)
+                })
+                .expect("home rank has an empty square");
+            reloaded.move_deployment_piece(from.row, from.col, empty.row, empty.col);
+        } else {
+            reloaded.move_deployment_piece(from.row, from.col, to.row, to.col);
+        }
+        let edited = reloaded
+            .save_formation_json("Opening")
+            .expect("edited formation saves");
+        let edited: SavedFormation = serde_json::from_str(&edited).expect("edited JSON");
+        edited
+            .validate_for(Player::White)
+            .expect("edited army remains valid");
+        assert_ne!(edited.pieces(), original.pieces());
+
+        reloaded.continue_deployment();
+        assert_eq!(reloaded.screen, Screen::Waiting);
+        let message = gotg_protocol::ClientMessage::decode(&reloaded.take_outgoing())
+            .expect("deployment command");
+        assert_eq!(
+            message.command,
+            ClientCommand::Deploy {
+                pieces: edited.pieces().to_vec()
+            }
+        );
     }
 
     #[test]

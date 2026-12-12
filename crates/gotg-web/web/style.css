@@ -22,12 +22,14 @@ body {
 }
 
 button,
-select {
+select,
+input {
   font: inherit;
 }
 
 button:focus-visible,
 select:focus-visible,
+input:focus-visible,
 a:focus-visible {
   outline: 3px solid #f0cf7c;
   outline-offset: 3px;
@@ -176,6 +178,18 @@ a[target="_blank"]::after {
   margin-top: 24px;
 }
 
+.formation-controls {
+  margin: 24px 0;
+  padding-top: 18px;
+  border-top: 1px solid #76684f;
+}
+
+.formation-controls h3 {
+  margin: 0;
+  color: #f3e2ba;
+  font-weight: 500;
+}
+
 label {
   display: grid;
   gap: 7px;
@@ -183,6 +197,7 @@ label {
 }
 
 select,
+input,
 button {
   border: 1px solid #99845b;
   background: #514332;
