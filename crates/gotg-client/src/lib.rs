@@ -929,6 +929,9 @@ mod tests {
             assert_eq!(decoded, formation);
             assert_eq!(decoded.name(), "  Opening setup  ");
             assert_eq!(decoded.format_version(), SAVED_FORMATION_FORMAT_VERSION);
+            let fields = serde_json::from_str::<serde_json::Value>(&json).expect("JSON object");
+            assert_eq!(fields.as_object().expect("formation fields").len(), 3);
+            assert_eq!(decoded.pieces().len(), ROSTER.len());
             decoded
                 .validate_for(player)
                 .expect("formation matches owner");
@@ -962,6 +965,24 @@ mod tests {
             SavedFormation::new("Opening", invalid_roster, Player::White),
             Err(SavedFormationError::InvalidDeployment(
                 GameError::InvalidRoster
+            ))
+        ));
+
+        let mut duplicate_square = deployment(Player::White);
+        duplicate_square[1].position = duplicate_square[0].position;
+        assert!(matches!(
+            SavedFormation::new("Opening", duplicate_square, Player::White),
+            Err(SavedFormationError::InvalidDeployment(
+                GameError::InvalidSetupPosition
+            ))
+        ));
+
+        let mut outside_home = deployment(Player::Black);
+        outside_home[0].position.row = 4;
+        assert!(matches!(
+            SavedFormation::new("Opening", outside_home, Player::Black),
+            Err(SavedFormationError::InvalidDeployment(
+                GameError::InvalidSetupPosition
             ))
         ));
     }
