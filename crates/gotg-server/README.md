@@ -31,6 +31,12 @@ in memory and is lost when the process exits.
 Clients exchange versioned JSON from `gotg-protocol`. The server is the
 authority for all game actions and never sends hidden opponent ranks.
 
+Each active room records accepted actions alongside its live board in memory.
+The server does not expose a history endpoint or persist rooms across process
+restarts. The core archive API can validate and restore a private match record,
+but room codes, reconnect credentials, and live network sessions are outside
+that archive and still require a separate persistence design.
+
 To install the server binary from crates.io:
 
 ```sh

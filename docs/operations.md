@@ -6,9 +6,10 @@ description: Start the game server and connect clients to a room.
 # Online play and operations
 
 The optional `gotg-server` hosts two-player rooms and acts as the game referee.
-It validates deployments and moves, resolves challenges, and sends each player
-a view that hides the opponent's ranks. Rooms and reconnect state are stored in
-memory; restarting the server ends active matches.
+It validates deployments and actions, resolves challenges, and sends each
+player a view that hides the opponent's ranks. Rooms, reconnect state, and
+accepted-action records are stored in memory; restarting the server ends active
+matches.
 Installable server and client crates include
 [`gotg-server`](https://crates.io/crates/gotg-server),
 [`gotg-tui`](https://crates.io/crates/gotg-tui), and
@@ -97,7 +98,8 @@ The server exposes a small API for room management and WebSocket play:
 | `POST /rooms/{code}/join` | Join a room and receive credentials. |
 | `GET /rooms/{code}/ws?token=…` | Connect to a room using a reconnect token. |
 
-Clients use the versioned protocol. They send deployments, moves, and draw
-commands; the server emits redacted views and challenge outcomes. Use the
-provided clients for normal play rather than constructing protocol messages by
-hand.
+Clients use the versioned protocol. They send deployments, moves, draw, and
+resignation commands; the server emits redacted views and challenge outcomes.
+Accepted actions are recorded in the room's in-memory game recorder, but there
+is no history endpoint or recovery after a server restart. Use the provided
+clients for normal play rather than constructing protocol messages by hand.

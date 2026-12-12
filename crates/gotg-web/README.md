@@ -38,6 +38,10 @@ JavaScript code owns WebSocket I/O:
 send strings returned by `take_outgoing` and deliver server events through
 `receive_server`. The server remains authoritative.
 
+`WebGame::resign` submits a resignation through the local session or network
+protocol. The embedding UI is responsible for asking the player to confirm
+before calling it; the repository demo shows this confirmation flow.
+
 ## Publish the JavaScript package
 
 The generated bindings and `.wasm` file are published together as

@@ -1,8 +1,8 @@
 # GotG Software Architecture
 
-**Implementation baseline: MVP 1** (project-stage label, not a release version)
+**Implementation baseline: MVP 2 — Engine Capabilities** (project-stage label, not a release version)
 
-MVP 1 is the completed scope of the project's original implementation milestones: the core rules and setup validation, versioned protocol and player-view redaction, hot-seat/network TUI, authoritative room server, shared client layer, and native desktop and browser reference clients. The label records the breadth of the current implementation; it does not promise equal feature maturity across clients or imply product completeness.
+MVP 2 builds on the original MVP 1 implementation with canonical game actions and resignation, accepted-action recording and replay, validated private archives, view-based legal-move guidance, and reproducible deployment randomization. The original implementation also includes core rules and setup validation, the versioned privacy-preserving protocol, hot-seat/network TUI, authoritative room server, shared client layer, and native desktop and browser reference clients. These milestone labels record implementation scope; they do not promise equal feature maturity across clients or imply product completeness.
 
 This document describes the current architecture of the Game of the Generals (Salpakan) project. It follows the twelve-section arc42 structure, adapted to the size and needs of this workspace.
 
@@ -70,9 +70,9 @@ Out of scope for the current architecture are durable room storage, an AI oppone
 
 | Crate or component | Responsibility | Main dependencies |
 | --- | --- | --- |
-| `gotg-core` | Piece and board types, roster and deployment validation, combat, canonical action transitions including resignation, and player-view redaction. | Serde, `thiserror`; no I/O. |
+| `gotg-core` | Piece and board types, roster and deployment validation, combat, canonical action transitions including resignation, accepted-action recording and replay, validated private archives, view-based legal-move guidance, and player-view redaction. | Serde, `thiserror`; no I/O. |
 | `gotg-protocol` | Version 2 JSON client/server messages, including resignation, and protocol errors; re-exports domain view types. | `gotg-core`, Serde, `serde_json`. |
-| `gotg-client` | Shared setup and session model, including local and network resignation dispatch, client configuration, native transport support, random deployment, and player-view interaction guidance. | `gotg-core`, `gotg-protocol`. |
+| `gotg-client` | Shared setup and session model, including local and network resignation dispatch, client configuration, native transport support, platform-random and RNG-injected deployment, and player-view interaction guidance. | `gotg-core`, `gotg-protocol`. |
 | `gotg-server` | Room creation/joining, reconnect credentials, WebSocket transport, authoritative command processing, and per-player event delivery. | `gotg-core`, `gotg-protocol`, Axum, Tokio. |
 | `gotg-tui` | Terminal rendering, keyboard/mouse controls, hot-seat handoff, and network client flow. | `gotg-client`, `gotg-core`, `gotg-protocol`, Ratatui, Crossterm. |
 | `gotg-desktop` | Native egui interface and piece-art rendering for hot-seat and network play. | `gotg-client`, `gotg-protocol`, `gotg-assets`, eframe. |
@@ -157,6 +157,10 @@ Treat full board state, deployments, and reconnect tokens as private server/sess
 
 `gotg-core` is the final authority for setup and game legality. Client destination checks exist to guide interaction and highlight moves, not to replace authoritative validation. `gotg-server` associates an authenticated connection with a player side before submitting a command.
 
+### History and archives
+
+`GameRecorder` applies an action and records it only when the core accepts it. `GameRecord` can replay the initial setup and accepted actions and produce a player-specific redacted history. `GameArchive` is a versioned JSON format that restores only after deployment validation and full action replay; it contains hidden deployments and must be treated as private data. Server rooms keep their recorder only in memory: there is no durable room recovery or history endpoint.
+
 ### Coordinates and identifiers
 
 The board is 8 rows by 9 columns. Rows are numbered from White's home edge and columns from White's left. Piece IDs support stable UI tracking and removal events; opponent IDs in player views are opaque and do not encode rank.
@@ -206,7 +210,7 @@ These are current architectural choices; this section summarizes rationale and i
 - **Protocol coordination:** protocol changes affect server and all clients. Version bumps and coordinated releases are required when old clients cannot safely interpret new messages.
 - **CORS default:** the current wildcard default is convenient for development; deployed servers should configure the allowed origins appropriate to their hosting setup.
 - **Test-only internal states:** some core unit tests construct partial board states directly. A future public scenario/analysis API would need validation so invalid states cannot become live matches.
-- **History and save/resume:** authoritative replay history and a validated archive format are not currently implemented.
+- **Room durability:** action records and portable archives exist, but room codes, reconnect credentials, and live multiplayer sessions are not persisted or restored after server restart.
 - **Generated browser artifacts:** Wasm bindings and copied artwork must be built before serving the browser client. CI artifacts are used to pass the demo between CI and documentation deployment.
 - **Web product evolution:** the current browser UI is JavaScript around a Rust/Wasm controller and is not yet a PWA. A responsive SPA/PWA is a plausible product direction. React, Vite, and Tailwind are potential application-layer choices, not current dependencies or architecture decisions; evaluate them against product needs while preserving the core boundary.
 - **Mixed asset licensing:** artwork distribution must retain CC BY-SA attribution independently of the MIT code license.
@@ -219,6 +223,8 @@ These are current architectural choices; this section summarizes rationale and i
 | **Challenge** | A move onto an opposing piece's square, immediately resolved using both hidden ranks. |
 | **Deployment** | In game-setup contexts, arrangement of a player's roster on their home-zone squares. Elsewhere, use the surrounding context to distinguish software or infrastructure deployment. |
 | **Flag grace** | The opponent's final turn to challenge a Flag that reached the far back rank while an enemy piece was adjacent. |
+| **Game record** | Private initial deployments plus the sequence of actions accepted by the rules engine; replay derives results rather than trusting stored outcomes. |
+| **Game archive** | Versioned JSON envelope for storing and validating a private game record. It contains hidden ranks and is not a player-facing history format. |
 | **Hot-seat** | Local two-player play on one device, with a private handoff between players. |
 | **Player view** | A board snapshot addressed to one player, with that player's ranks visible and all opposing ranks masked. |
 | **Roster** | The exact multiset of 21 pieces each player deploys. |

@@ -10,6 +10,17 @@ The Rust crates are published on crates.io: [gotg-core](https://crates.io/crates
 
 The browser client’s JavaScript bindings and WebAssembly module are published as [`@kanutocd/gotg-web` on npm](https://www.npmjs.com/package/@kanutocd/gotg-web).
 
+## Engine capabilities
+
+`gotg-core` owns authoritative setup validation, movement, challenges, draw
+agreement, resignation, and Flag victory. It can record and replay accepted
+actions, produce rank-redacted player histories, and validate private JSON game
+archives before restoring them. Archives contain both deployments and must be
+kept private. They do not provide automatic recovery for server rooms, which
+remain in memory. Player-view legal-move guidance is available without exposing
+opponent ranks, and `gotg-client` can complete deployments with either the
+platform RNG or a caller-supplied RNG for reproducible layouts.
+
 ## Run locally
 
 ```sh

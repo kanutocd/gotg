@@ -1,18 +1,18 @@
 # GotG Engine Feature Implementation Plan
 
-> **PROPOSED — OUTSIDE MVP 1**
+> **IMPLEMENTED — MVP 2 ENGINE CAPABILITIES**
 >
-> This is a candidate sequence for future work, not a statement that the features are implemented or committed to a release.
+> All planned phases and implementation slices are complete. This document records the delivered scope, design decisions, and acceptance criteria; it does not imply durable server-side room recovery or equal feature maturity across clients.
 
 ## Goal
 
-Add replay and validated archives, resignation, engine-derived legal-action guidance, and reproducible random deployment while preserving the current core, protocol, and privacy boundaries.
+This implementation delivered replay and validated archives, resignation, engine-derived legal-action guidance, and reproducible random deployment while preserving the core, protocol, and privacy boundaries.
 
 This plan turns the recommendations in [GotG Engine Feature Recommendations](engine-feature-recommendations.md) into sequenced, reviewable work. It is based on the current crate boundaries: `gotg-core` owns authoritative rules and full board state, `gotg-protocol` owns network messages, `gotg-server` arbitrates network matches, and `gotg-client` supplies shared client behavior.
 
-## Current codebase baseline (MVP 1 plus Phase 1 progress)
+## Implemented codebase baseline (MVP 2)
 
-This is the same MVP 1 baseline described in [the project architecture](architecture.md). Its TUI, desktop, and browser applications are reference implementations that may evolve independently; this plan does not assume equal features or support levels.
+This extends the original implementation baseline described in [the project architecture](architecture.md). The TUI, desktop, and browser applications remain reference implementations that may evolve independently; this plan does not assume equal features or support levels.
 
 - `gotg-core::BoardState::setup` validates two complete deployments and starts the selected player's turn.
 - `BoardState::move_piece` validates and applies moves, resolves challenges, advances turns, and handles Flag victory.
@@ -24,8 +24,8 @@ This is the same MVP 1 baseline described in [the project architecture](architec
 - `gotg-core::GameRecord` replays validated actions and can produce a versioned, rank-redacted history for a player.
 - `gotg-core::GameArchive` defines a versioned private JSON envelope and restores through setup validation plus complete action replay; it never trusts a serialized board.
 - `gotg-core::PlayerView::legal_move_destinations` provides redacted, view-based move guidance; `gotg-client::is_legal_move_destination` delegates to that core query.
-- `gotg-server::RoomManager` keeps live rooms in memory. Reconnect tokens and board state are held in the room object; there is no durable room storage.
-- `gotg-client::is_legal_move_destination` provides view-based UI guidance; deployment randomization has both a platform-RNG convenience function and an RNG-injected entry point.
+- `gotg-server::RoomManager` keeps live rooms in memory. Each active room owns a `GameRecorder` containing the board and its private accepted-action record; reconnect tokens and room state are lost when the process exits.
+- Deployment randomization has both a platform-RNG convenience function and an RNG-injected entry point in `gotg-client`.
 - The TUI, desktop, and web reference clients now expose confirmed resignation in hot-seat and network sessions.
 
 ## Scope
@@ -49,7 +49,7 @@ Follow the reusable privacy, core-ownership, determinism, client-independence, a
 
 ## Affected crates and components
 
-| Crate or component | Planned responsibility |
+| Crate or component | Delivered responsibility |
 | --- | --- |
 | `gotg-core` | Canonical action/result API, resignation, recorder/replay, archive validation, and legal-action query. |
 | `gotg-protocol` | Resignation command and compatible public terminal result representation. |
@@ -58,7 +58,7 @@ Follow the reusable privacy, core-ownership, determinism, client-independence, a
 | Selected reference clients | Expose resignation only where actively supported; keep frontend-specific controls in each application. |
 | Wasm build | Check target compatibility if shared client or protocol changes affect `gotg-web`. |
 
-## Proposed design
+## Delivered design
 
 - Route all new state changes through one core action API so live play, history, and replay share validation.
 - Store accepted actions with the exact private initial setup; derive replay results instead of trusting stored outcomes.
@@ -68,13 +68,13 @@ Follow the reusable privacy, core-ownership, determinism, client-independence, a
 
 ## Phase 0: Set compatibility and record boundaries
 
-Before implementation, settle and document these decisions:
+The implementation followed these resolved decisions:
 
 - The initial archive contains the full setup and accepted action sequence. It is authoritative private data, suitable for a trusted server or local owner to store, not for distribution to either player during a match.
 - Replay recomputes every outcome from the setup and actions. Stored or received claimed outcomes are never trusted as a substitute for running the rules.
 - Public history is a projection. It may include actor, move coordinates, public challenge result, removed opaque piece IDs, draw decisions, and game result, but never hidden rank identities.
-- The first persistence deliverable is an importable/exportable match archive. Durable `RoomManager` recovery, credential persistence, and deployment of a database are separate server work.
-- Adding resignation changes protocol behavior. The resignation command and terminal reason require protocol version 2; do not silently change version 1 semantics.
+- The delivered persistence API is an importable/exportable match archive. Durable `RoomManager` recovery, credential persistence, and deployment of a database remain separate server work.
+- Resignation changes protocol behavior and is represented by protocol version 2; version 1 semantics were not silently changed.
 
 ### D1 — Transition API (resolved)
 
@@ -86,21 +86,21 @@ Keep the existing `move_piece`, `offer_draw`, and `respond_draw` signatures as c
 
 ### D2 — Wire compatibility (resolved)
 
-Represent resignation with a new `ClientCommand::Resign` command and `GameOverReason::Resigned` terminal result in protocol version 2. The current protocol accepts one exact version and has no version negotiation, so the server and each participating network client must use releases that support protocol version 2. Version 1 peers are incompatible with this feature and are rejected; do not add dual-version support as part of this plan. Coordinate the server and selected client releases. The application package version for that release will be assigned when implementation is scheduled; the wire compatibility floor is protocol version 2.
+The delivered protocol uses `ClientCommand::Resign` and a `GameOverReason::Resigned` terminal result in protocol version 2. The current protocol accepts one exact version and has no version negotiation, so the server and each participating network client must use releases that support protocol version 2. Version 1 peers are incompatible and are rejected; dual-version support is not part of this implementation. Application package versions are independent of the wire version; protocol version 2 is the compatibility floor for this feature.
 
-Keep `PROTOCOL_VERSION` at 1 until the protocol change is implemented. Update the constant and protocol fixtures together in P1-S2.
+`PROTOCOL_VERSION` and protocol fixtures were updated together in P1-S2.
 
 ### D3 — Frontend scope (resolved)
 
-Add resignation controls to all three current reference clients: `gotg-tui`, `gotg-desktop`, and `gotg-web`. Support resignation in both hot-seat and network sessions. In hot-seat mode, confirm before ending the match; in network mode, submit the authenticated player's resignation to the server. This selection applies to the current references only and does not create a feature-parity requirement for future clients.
+Resignation controls were added to all three current reference clients: `gotg-tui`, `gotg-desktop`, and `gotg-web`. They support resignation in both hot-seat and network sessions. Hot-seat clients confirm before ending the match; network clients submit the authenticated player's resignation to the server. This applies to the current references only and does not create a feature-parity requirement for future clients.
 
 ### D4 — Archive format (resolved)
 
-Use UTF-8 JSON as the portable archive codec, represented by a `GameArchive` envelope with independent `format_version` and `rules_version` fields. The first supported values are both `1`; archive and rules versions are independent of the network protocol version. Reject unsupported format or rules versions and malformed JSON. Do not attempt automatic migration; any future migration must be explicit and separately reviewed.
+The portable archive codec is UTF-8 JSON, represented by a `GameArchive` envelope with independent `format_version` and `rules_version` fields. The first supported values are both `1`; archive and rules versions are independent of the network protocol version. Unsupported format or rules versions and malformed JSON are rejected. There is no automatic migration; any future migration must be explicit and separately reviewed.
 
-Archives contain the private initial deployments and accepted actions. Restore only by validating the deployments with `BoardState::setup` and replaying every action; never deserialize an unchecked `BoardState`. Keep JSON encoding and decoding at the persistence boundary rather than adding JSON parsing to rule execution. Document the archive schema and validation errors in public Rustdoc before treating format version 1 as stable.
+Archives contain the private initial deployments and accepted actions. Restore only by validating deployments with `BoardState::setup` and replaying every action; the implementation never deserializes an unchecked `BoardState`. JSON encoding and decoding stay at the persistence boundary rather than in rule execution. The public Rustdoc documents the archive schema and validation errors for format version 1.
 
-**Phase 0 exit criteria:** D1–D4 are resolved here, and the protocol crate documents the current exact-version/no-negotiation policy. Before any proposed action or archive format becomes a stable public API, document its implemented schema, versioning, and errors in the relevant crate Rustdoc. The current protocol and archive format remain at their existing state until their implementation slices are delivered.
+**Phase 0 exit criteria (complete):** D1–D4 were resolved here. The protocol crate documents the exact-version/no-negotiation policy, and the public core API documents archive schema, versioning, and validation errors. Implementation and verification results are recorded in the completed slices below.
 
 ## Phase 1: Add a unified action model and resignation
 
@@ -285,9 +285,9 @@ Use a seeded RNG in tests (for example `rand::rngs::StdRng` with `SeedableRng`) 
 - Review protocol/archive fixtures and confirm the privacy checks above pass.
 - Confirm that unsupported protocol and archive versions fail safely.
 
-## Status updates
+## Status
 
-- Keep this plan marked **PROPOSED — OUTSIDE MVP 1** until work begins; track each slice ID as not started, in progress, or complete.
+**Complete:** all decisions in Phase 0 and all 12 implementation slices in Phases 1–5 are delivered. The following entries record each slice's result.
 - **P1-S1 complete:** added the canonical core action/transition API and resignation with compatibility wrappers.
 - **P1-S2 complete:** added protocol v2 resignation, authoritative server handling, and shared client dispatch.
 - **P1-S3 complete:** added confirmed resignation controls to all three current reference clients.

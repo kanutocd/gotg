@@ -15,6 +15,9 @@ Choose the first player, deploy both armies privately, then select and move
 pieces on the board. Drag and drop is supported, with legal destinations
 highlighted while dragging.
 
+Use **Offer draw** to propose a draw. **Resign** asks for confirmation before
+ending the match.
+
 The setup screen accepts a server URL and room code. At launch, the client also
 reads `GOTG_SERVER`, `GOTG_ROOM_CODE`, `GOTG_FIRST_PLAYER`, and `GOTG_MODE`.
 Command-line options are provided by the shared client configuration.

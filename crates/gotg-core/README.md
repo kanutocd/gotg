@@ -28,9 +28,13 @@ assert_eq!(
 ```
 
 `BoardState::setup` validates the complete 21-piece roster for each player,
-home-zone placement, and unique piece IDs and squares. `BoardState::move_piece`
-validates a turn and move, resolves challenges, updates the lifecycle, and
-returns a `GameError` when an action is invalid.
+home-zone placement, and unique piece IDs and squares. `BoardState::apply_action`
+is the canonical transition API for moves, draw offers and responses, and
+resignation. It returns a `GameTransition` for an accepted action or a
+`GameError` when the action is invalid. The older `move_piece`, `offer_draw`,
+and `respond_draw` methods remain compatibility wrappers. Either player can
+resign during an active match, including while the opponent has the turn; the
+opponent wins.
 
 ## Hidden ranks
 
@@ -55,6 +59,13 @@ versions, validates both deployments, and replays the complete action log before
 returning a `GameRecorder`. The current board and subsequent record position are
 derived from the validated actions; the archive never stores or trusts a
 serialized `BoardState`.
+
+`GameRecorder` keeps the live board and private accepted-action record together.
+`GameRecord::replay` rebuilds a match from its initial deployments and actions;
+`GameRecord::public_history` exposes a player-specific projection that does not
+identify hidden ranks. Archives are portable data, not a multiplayer room
+storage service: applications must decide where to store them and protect them
+as private data.
 
 See the generated [API documentation](https://docs.rs/gotg-core) for the full
 rule and type reference.

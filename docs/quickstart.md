@@ -42,9 +42,9 @@ their own ranks.
 During play, use the arrows to select a board square. Press `Enter` on one of
 your pieces, move to an adjacent destination, then press `Enter` again. Press
 `d` to offer a draw; respond to an opponent's offer with `y` to accept or `n`
-to decline. You can click a piece and then a destination or drag the piece and
-release it on a square; the scroll wheel moves the cursor. Press `q` or `Esc`
-to quit.
+to decline. Press `r` and then `y` to confirm resignation. You can click a
+piece and then a destination or drag the piece and release it on a square; the
+scroll wheel moves the cursor. Press `q` or `Esc` to quit.
 
 ## Play in the desktop client
 
@@ -55,7 +55,8 @@ cargo run -p gotg-desktop
 Choose the first player and select **Begin local hot-seat**. Click squares to
 deploy, or choose **Randomize remaining pieces**. During a turn, click a piece
 and then its destination; you can also drag your visible piece to an adjacent
-legal square. The app covers the board during handoffs.
+legal square. The **Resign** button asks for confirmation before ending the
+match. The app covers the board during handoffs.
 
 ## Build the browser client
 
@@ -72,7 +73,8 @@ python3 -m http.server 8000 --directory crates/gotg-web/web
 Open <http://127.0.0.1:8000>. Choose **Local hot-seat** to start without a
 server. Deploy by clicking home squares, or randomize the remaining pieces.
 During play, click a piece and destination or drag the piece onto an adjacent
-legal square. The board is hidden between players.
+legal square. Use **Resign** and confirm to end the match. The board is hidden
+between players.
 
 ## Connect to an online game
 

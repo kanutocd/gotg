@@ -15,6 +15,9 @@ Choose who moves first, then deploy each army privately. Use the arrow keys and
 Enter to navigate; mouse click, drag and drop, and wheel navigation are also
 supported. The interface masks the board during player handoffs.
 
+During a match, press `r` and confirm with `y` to resign. Press `d` to offer a
+draw; accept or decline a pending offer with `y` or `n`.
+
 ## Network play
 
 Start `gotg-server`, then press `n` to create a room or `j` to join. Set

@@ -19,6 +19,8 @@ const state = JSON.parse(game.state_json());
 server-hosted session. It does not open a network connection; the consuming
 application handles WebSocket transport. In network mode, the server remains
 authoritative and the client receives redacted player views.
+The consuming UI should confirm the player's intent before calling
+`WebGame::resign`.
 
 ## Browser demo integration
 
@@ -32,8 +34,8 @@ consumed:
   creates the controller. The generated JavaScript glue loads
   `gotg_web_bg.wasm` from alongside itself.
 - The UI reads controller state with `state_json()` and calls methods such as
-  `start`, `deploy`, and `move_piece` to handle interaction. For network play,
-  `ui.js` owns the HTTP and WebSocket connection, forwards server events through
+  `start`, `deploy`, `move_piece`, and `resign` to handle interaction. For
+  network play, `ui.js` owns the HTTP and WebSocket connection, forwards events through
   `receive_server()`, and sends messages returned by `take_outgoing()`.
 - [`build.sh`](https://github.com/kanutocd/gotg/blob/main/crates/gotg-web/build.sh)
   builds the Wasm module and generates the demo's `web/pkg` bindings and binary.
