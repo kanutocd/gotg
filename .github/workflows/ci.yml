@@ -63,7 +63,7 @@ jobs:
         run: ./crates/gotg-web/build.sh
 
       - name: Upload gotg-web/web demo
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: gotg-web-demo
           path: crates/gotg-web/web/
