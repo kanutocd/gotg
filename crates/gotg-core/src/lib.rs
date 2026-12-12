@@ -225,6 +225,96 @@ pub struct PlayerView {
     /// Board pieces with opponent ranks masked.
     pub pieces: Vec<ViewPiece>,
 }
+
+/// Public occupancy of a legal move destination.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum LegalMoveOccupancy {
+    /// No piece occupies this destination.
+    Empty,
+    /// An opponent piece occupies this destination and may be challenged.
+    Opponent,
+}
+
+/// A legal adjacent destination derived from a player's redacted view.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct LegalMoveDestination {
+    /// Destination coordinate.
+    pub position: Position,
+    /// Public occupancy classification, without an opponent rank or identity.
+    pub occupancy: LegalMoveOccupancy,
+}
+
+impl PlayerView {
+    /// Returns legal destinations for one of the viewer's visible pieces.
+    ///
+    /// This view-based query requires the viewer to be the active player, no
+    /// pending draw offer, and a visible owned source piece. It returns only
+    /// in-bounds orthogonal neighbors that are not occupied by a friendly
+    /// piece. Enemy destinations are classified by occupancy only; their ranks
+    /// are never inspected or returned. The result is guidance, not authority:
+    /// submit moves to [`BoardState::apply_action`] for definitive validation.
+    pub fn legal_move_destinations(&self, from: Position) -> Vec<LegalMoveDestination> {
+        if Position::new(from.row, from.col).is_none()
+            || !matches!(
+                self.state,
+                ViewGameState::InProgress {
+                    turn,
+                    pending_draw: None
+                } if turn == self.viewer
+            )
+            || !self.pieces.iter().any(|piece| {
+                piece.position == from
+                    && piece.owner == self.viewer
+                    && matches!(piece.piece, MaskedPiece::Visible(_))
+            })
+        {
+            return Vec::new();
+        }
+
+        let adjacent = [
+            from.row
+                .checked_sub(1)
+                .and_then(|row| Position::new(row, from.col)),
+            from.row
+                .checked_add(1)
+                .and_then(|row| Position::new(row, from.col)),
+            from.col
+                .checked_sub(1)
+                .and_then(|col| Position::new(from.row, col)),
+            from.col
+                .checked_add(1)
+                .and_then(|col| Position::new(from.row, col)),
+        ];
+
+        adjacent
+            .into_iter()
+            .flatten()
+            .filter_map(|position| {
+                if self
+                    .pieces
+                    .iter()
+                    .any(|piece| piece.position == position && piece.owner == self.viewer)
+                {
+                    return None;
+                }
+                let occupancy = if self
+                    .pieces
+                    .iter()
+                    .any(|piece| piece.position == position && piece.owner != self.viewer)
+                {
+                    LegalMoveOccupancy::Opponent
+                } else {
+                    LegalMoveOccupancy::Empty
+                };
+                Some(LegalMoveDestination {
+                    position,
+                    occupancy,
+                })
+            })
+            .collect()
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 /// Public match lifecycle and turn state visible to a player.
 pub enum ViewGameState {
@@ -2239,5 +2329,126 @@ mod tests {
         };
         let with_grace = board.to_player_view(Player::Black);
         assert_eq!(without_grace, with_grace);
+    }
+
+    #[test]
+    fn player_view_legal_destinations_match_authoritative_moves_at_all_edges() {
+        for source in [
+            position(0, 4),
+            position(7, 4),
+            position(3, 0),
+            position(3, 8),
+        ] {
+            let board = partial_board(
+                &[
+                    (1, Player::White, Piece::Private, source.row, source.col),
+                    (2, Player::Black, Piece::Flag, 7, 8),
+                ],
+                Player::White,
+            );
+            let view = board.to_player_view(Player::White);
+            let destinations = view.legal_move_destinations(source);
+            let expected_count =
+                if source.row == 0 || source.row == 7 || source.col == 0 || source.col == 8 {
+                    3
+                } else {
+                    4
+                };
+            assert_eq!(destinations.len(), expected_count, "edge {source:?}");
+            assert_destinations_match_authoritative(&board, source, &destinations);
+        }
+    }
+
+    #[test]
+    fn player_view_legal_destinations_obey_turn_visibility_and_occupancy() {
+        let board = partial_board(
+            &[
+                (1, Player::White, Piece::Private, 0, 0),
+                (2, Player::White, Piece::Spy, 0, 1),
+                (3, Player::Black, Piece::Flag, 1, 0),
+            ],
+            Player::White,
+        );
+        let view = board.to_player_view(Player::White);
+        let destinations = view.legal_move_destinations(position(0, 0));
+        assert_eq!(
+            destinations,
+            vec![LegalMoveDestination {
+                position: position(1, 0),
+                occupancy: LegalMoveOccupancy::Opponent,
+            }]
+        );
+        assert_destinations_match_authoritative(&board, position(0, 0), &destinations);
+
+        let json = serde_json::to_value((&view, &destinations)).expect("serialize guidance");
+        assert_eq!(json[1][0]["occupancy"], "Opponent");
+        let opponent_piece = json[0]["pieces"]
+            .as_array()
+            .expect("pieces array")
+            .iter()
+            .find(|piece| piece["owner"] == "Black")
+            .expect("hidden opponent view");
+        assert_eq!(opponent_piece["piece"]["visibility"], "hidden");
+        assert!(opponent_piece["piece"]["piece"].get("rank").is_none());
+        assert!(json[1][0].get("piece").is_none());
+
+        assert!(!view
+            .legal_move_destinations(position(0, 0))
+            .iter()
+            .any(|destination| destination.position == position(0, 1)));
+        assert!(view.legal_move_destinations(position(7, 8)).is_empty());
+        assert!(view.legal_move_destinations(position(8, 0)).is_empty());
+
+        let wrong_turn = partial_board(&[(1, Player::White, Piece::Private, 2, 2)], Player::Black)
+            .to_player_view(Player::White);
+        assert!(wrong_turn
+            .legal_move_destinations(position(2, 2))
+            .is_empty());
+
+        let mut pending_draw_board = board.clone();
+        pending_draw_board.state = GameState::InProgress {
+            turn: Player::White,
+            pending_draw: Some(Player::White),
+            flag_grace: None,
+        };
+        assert!(pending_draw_board
+            .to_player_view(Player::White)
+            .legal_move_destinations(position(0, 0))
+            .is_empty());
+    }
+
+    fn assert_destinations_match_authoritative(
+        board: &BoardState,
+        from: Position,
+        destinations: &[LegalMoveDestination],
+    ) {
+        let guided: std::collections::BTreeSet<_> = destinations
+            .iter()
+            .map(|destination| destination.position)
+            .collect();
+        for to in [
+            from.row.checked_sub(1).map(|row| position(row, from.col)),
+            from.row
+                .checked_add(1)
+                .and_then(|row| Position::new(row, from.col)),
+            from.col.checked_sub(1).map(|col| position(from.row, col)),
+            from.col
+                .checked_add(1)
+                .and_then(|col| Position::new(from.row, col)),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|to| to.row < ROWS && to.col < COLS)
+        {
+            let mut candidate = board.clone();
+            let accepted = candidate
+                .apply_action(GameAction::Move {
+                    player: Player::White,
+                    from,
+                    to,
+                })
+                .is_ok();
+            assert_eq!(guided.contains(&to), accepted, "move {from:?} -> {to:?}");
+        }
     }
 }

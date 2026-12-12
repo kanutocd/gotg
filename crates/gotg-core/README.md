@@ -38,6 +38,11 @@ returns a `GameError` when an action is invalid.
 it to a player. Use `BoardState::to_player_view(viewer)` to produce a view that
 shows the viewer's ranks and masks the opponent's ranks.
 
+`PlayerView::legal_move_destinations(from)` provides view-based move guidance
+for a visible piece. It reports only adjacent coordinates and whether a square
+is empty or occupied by an opponent; it does not inspect or expose enemy ranks.
+Use `BoardState::apply_action` as the authoritative move check.
+
 ## Private game archives
 
 `GameArchive` stores the complete initial deployments and accepted action log
