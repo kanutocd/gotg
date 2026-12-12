@@ -13,7 +13,7 @@ use gotg_client::{
 use gotg_core::ROSTER;
 use gotg_protocol::{
     ChallengeResult, ClientCommand, DeploymentPiece, MaskedPiece, Piece, Player, PlayerView,
-    Position, ViewGameState, PROTOCOL_VERSION,
+    Position, ServerEvent, ViewGameState, PROTOCOL_VERSION,
 };
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -329,6 +329,7 @@ impl App {
             .map(|network| network.events.try_iter().collect())
             .unwrap_or_default();
         for message in messages {
+            let deployment_required = matches!(&message.event, ServerEvent::DeploymentRequired);
             if let Some(session) = &mut self.session {
                 if let Err(error) = session.receive(message) {
                     self.notice = error.to_string();
@@ -349,6 +350,43 @@ impl App {
                     self.notice = format!("Challenge: {result:?}");
                 }
             }
+            if deployment_required {
+                if let Some(player) = self.network_player {
+                    let pieces = self.setup.deployments[player_index(player)].clone();
+                    if pieces.len() == ROSTER.len() {
+                        let message = gotg_protocol::ClientMessage {
+                            version: PROTOCOL_VERSION,
+                            command: ClientCommand::Deploy { pieces },
+                        };
+                        if let Some(network) = &self.network {
+                            if let Err(error) = network.send(message) {
+                                self.notice = format!("Could not resubmit deployment: {error}");
+                            } else {
+                                self.notice = "Deployment restored after reconnect.".into();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let statuses: Vec<_> = self
+            .network
+            .as_ref()
+            .map(|network| network.statuses.try_iter().collect())
+            .unwrap_or_default();
+        for status in statuses {
+            self.notice = match status {
+                gotg_client::NetworkStatus::Connecting => "Connecting to the game server…".into(),
+                gotg_client::NetworkStatus::Connected => {
+                    "Connected to the game server; current view received.".into()
+                }
+                gotg_client::NetworkStatus::Reconnecting => {
+                    "Connection lost. Reconnecting; gameplay is paused.".into()
+                }
+                gotg_client::NetworkStatus::Disconnected => {
+                    "Connection worker stopped. Restart the client to rejoin this room.".into()
+                }
+            };
         }
     }
 
@@ -399,6 +437,14 @@ impl App {
     }
 
     fn send_command(&mut self, command: ClientCommand) {
+        if self
+            .network
+            .as_ref()
+            .is_some_and(|network| !network.is_connected())
+        {
+            self.notice = "Waiting for the server connection and current view.".into();
+            return;
+        }
         let Some(session) = self.session.as_mut() else {
             return;
         };
@@ -406,10 +452,9 @@ impl App {
             Ok(outcome) => {
                 if let Some(message) = outcome.outgoing {
                     if let Some(network) = &self.network {
-                        if network.commands.send(message).is_err() {
-                            self.notice = "Network connection closed.".into();
-                        } else {
-                            self.notice = "Command sent; awaiting server.".into();
+                        match network.send(message) {
+                            Ok(()) => self.notice = "Command sent; awaiting server.".into(),
+                            Err(error) => self.notice = error,
                         }
                     }
                     return;

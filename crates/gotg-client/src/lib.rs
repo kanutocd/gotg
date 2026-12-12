@@ -30,7 +30,11 @@ use std::io::{Read, Write};
 #[cfg(not(target_arch = "wasm32"))]
 use std::net::TcpStream;
 #[cfg(not(target_arch = "wasm32"))]
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 use thiserror::Error;
@@ -166,6 +170,23 @@ pub struct NetworkConnection {
     pub commands: Sender<ClientMessage>,
     /// Receive server events from this channel.
     pub events: Receiver<ServerMessage>,
+    /// Receive transport state changes from the connection worker.
+    pub statuses: Receiver<NetworkStatus>,
+    connected: Arc<AtomicBool>,
+}
+
+/// Current state of a native room WebSocket connection.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NetworkStatus {
+    /// The initial WebSocket handshake or first server view is pending.
+    Connecting,
+    /// The connection is open and has received its current server view.
+    Connected,
+    /// The socket dropped; the worker is retrying with the same room token.
+    Reconnecting,
+    /// The worker stopped and will not retry.
+    Disconnected,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -202,6 +223,9 @@ impl NetworkConnection {
         );
         let (command_tx, command_rx) = mpsc::channel();
         let (event_tx, event_rx) = mpsc::channel();
+        let (status_tx, status_rx) = mpsc::channel();
+        let connected = Arc::new(AtomicBool::new(false));
+        let worker_connected = Arc::clone(&connected);
         std::thread::spawn(move || {
             let runtime = match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -212,34 +236,96 @@ impl NetworkConnection {
                     let _ = event_tx.send(ServerMessage::new(ServerEvent::Error {
                         message: error.to_string(),
                     }));
+                    let _ = status_tx.send(NetworkStatus::Disconnected);
                     return;
                 }
             };
             runtime.block_on(async move {
                 use futures_util::{SinkExt, StreamExt};
                 use tokio_tungstenite::tungstenite::Message;
-                let Ok((mut socket, _)) = tokio_tungstenite::connect_async(&ws_url).await else {
-                    let _ = event_tx.send(ServerMessage::new(ServerEvent::Error {
-                        message: "WebSocket connection failed".into(),
-                    }));
-                    return;
-                };
-                let mut ticker = tokio::time::interval(Duration::from_millis(50));
+                let _ = status_tx.send(NetworkStatus::Connecting);
+                let mut retry_delay = Duration::from_millis(500);
+                let mut has_connected = false;
                 loop {
-                    tokio::select! {
-                        incoming = socket.next() => match incoming {
-                            Some(Ok(Message::Text(text))) => if let Ok(message) = serde_json::from_str::<ServerMessage>(&text) { if event_tx.send(message).is_err() { break; } },
-                            Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
-                            Some(Ok(Message::Ping(bytes))) => if socket.send(Message::Pong(bytes)).await.is_err() { break; },
-                            _ => {}
-                        },
-                        _ = ticker.tick() => {
-                            for command in command_rx.try_iter() {
-                                let Ok(text) = serde_json::to_string(&command) else { return };
-                                if socket.send(Message::Text(text)).await.is_err() { return; }
+                    if has_connected {
+                        // Never replay actions whose delivery was uncertain across a disconnect.
+                        loop {
+                            match command_rx.try_recv() {
+                                Ok(_) => {}
+                                Err(TryRecvError::Empty) => break,
+                                Err(TryRecvError::Disconnected) => {
+                                    let _ = status_tx.send(NetworkStatus::Disconnected);
+                                    return;
+                                }
                             }
                         }
                     }
+                    let connection = tokio_tungstenite::connect_async(&ws_url).await;
+                    let Ok((mut socket, _)) = connection else {
+                        worker_connected.store(false, Ordering::Release);
+                        let status = if has_connected {
+                            NetworkStatus::Reconnecting
+                        } else {
+                            NetworkStatus::Connecting
+                        };
+                        let _ = status_tx.send(status);
+                        tokio::time::sleep(retry_delay).await;
+                        retry_delay = (retry_delay * 2).min(Duration::from_secs(10));
+                        continue;
+                    };
+
+                    let mut first_server_event = false;
+                    let mut ticker = tokio::time::interval(Duration::from_millis(50));
+                    'socket: loop {
+                        tokio::select! {
+                            incoming = socket.next() => match incoming {
+                                Some(Ok(Message::Text(text))) => {
+                                    if let Ok(message) = serde_json::from_str::<ServerMessage>(&text) {
+                                        if event_tx.send(message).is_err() {
+                                            return;
+                                        }
+                                        if !first_server_event {
+                                            first_server_event = true;
+                                            worker_connected.store(true, Ordering::Release);
+                                            retry_delay = Duration::from_millis(500);
+                                            let _ = status_tx.send(NetworkStatus::Connected);
+                                        }
+                                    }
+                                }
+                                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break 'socket,
+                                Some(Ok(Message::Ping(bytes))) => {
+                                    if socket.send(Message::Pong(bytes)).await.is_err() {
+                                        break 'socket;
+                                    }
+                                }
+                                _ => {}
+                            },
+                            _ = ticker.tick() => {
+                                if !first_server_event {
+                                    continue;
+                                }
+                                loop {
+                                    match command_rx.try_recv() {
+                                        Ok(command) => {
+                                            let Ok(text) = serde_json::to_string(&command) else {
+                                                continue;
+                                            };
+                                            if socket.send(Message::Text(text)).await.is_err() {
+                                                break 'socket;
+                                            }
+                                        }
+                                        Err(TryRecvError::Empty) => break,
+                                        Err(TryRecvError::Disconnected) => return,
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    worker_connected.store(false, Ordering::Release);
+                    let _ = status_tx.send(NetworkStatus::Reconnecting);
+                    has_connected = true;
+                    tokio::time::sleep(retry_delay).await;
+                    retry_delay = (retry_delay * 2).min(Duration::from_secs(10));
                 }
             });
         });
@@ -247,7 +333,24 @@ impl NetworkConnection {
             credentials,
             commands: command_tx,
             events: event_rx,
+            statuses: status_rx,
+            connected,
         })
+    }
+
+    /// Returns whether the socket has delivered its current authoritative view.
+    pub fn is_connected(&self) -> bool {
+        self.connected.load(Ordering::Acquire)
+    }
+
+    /// Sends a command only while connected to the room's current view.
+    pub fn send(&self, command: ClientMessage) -> Result<(), String> {
+        if !self.is_connected() {
+            return Err("Waiting for the server connection and current view.".into());
+        }
+        self.commands
+            .send(command)
+            .map_err(|_| "Network connection worker has stopped.".into())
     }
 }
 
