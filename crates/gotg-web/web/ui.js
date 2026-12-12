@@ -34,7 +34,7 @@ async function connectNetwork(server, firstPlayer, room) {
     const response = await fetch(new URL(endpoint, base), {
       method: "POST",
       headers: { "content-type": "application/json" },
-      ...(joining ? {} : { body: JSON.stringify({ version: 1, first_player: firstPlayer }) }),
+      ...(joining ? {} : { body: game.create_room_request_json(firstPlayer) }),
     });
     if (!response.ok) throw new Error(`Room request failed (${response.status})`);
     const credentials = await response.json();

@@ -45,7 +45,7 @@ fn verbose(state: &AppState, message: impl std::fmt::Display) {
 }
 
 async fn health() -> impl IntoResponse {
-    Json(json!({"status":"ok","service":"gotg-server","protocol_version":1}))
+    Json(json!({"status":"ok","service":"gotg-server","protocol_version":PROTOCOL_VERSION}))
 }
 
 async fn cors(State(state): State<AppState>, request: Request<Body>, next: Next) -> Response {
@@ -378,6 +378,18 @@ mod tests {
         time::{timeout, Duration},
     };
     use tokio_tungstenite::{connect_async, tungstenite::Message as ClientWsMessage};
+
+    #[tokio::test]
+    async fn health_reports_the_current_protocol_version() {
+        let response = health().await.into_response();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("read health response");
+        let payload: serde_json::Value =
+            serde_json::from_slice(&body).expect("decode health response");
+
+        assert_eq!(payload["protocol_version"], PROTOCOL_VERSION);
+    }
 
     #[test]
     fn browser_cors_headers_allow_json_room_requests() {

@@ -19,7 +19,10 @@ use gotg_client::{
     is_legal_move_destination, place_deployment_piece, randomize_deployment, ClientSession,
     ClientStatus, DeploymentError, HotSeatSetup,
 };
-use gotg_protocol::{ChallengeResult, ClientCommand, Player, Position, ViewGameState, ROSTER};
+use gotg_protocol::{
+    ChallengeResult, ClientCommand, CreateRoomRequest, Player, Position, ViewGameState,
+    PROTOCOL_VERSION, ROSTER,
+};
 use wasm_bindgen::prelude::*;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -59,6 +62,23 @@ impl WebGame {
             network_mode: false,
             outgoing: None,
         }
+    }
+
+    /// Creates the versioned JSON body for `POST /rooms`.
+    ///
+    /// The browser host owns HTTP transport but should use this helper to keep
+    /// room creation aligned with the protocol version supported by this Wasm
+    /// package.
+    pub fn create_room_request_json(&self, first_player: &str) -> Result<String, JsValue> {
+        let request = CreateRoomRequest {
+            version: PROTOCOL_VERSION,
+            first_player: if first_player.eq_ignore_ascii_case("black") {
+                Player::Black
+            } else {
+                Player::White
+            },
+        };
+        serde_json::to_string(&request).map_err(|error| JsValue::from_str(&error.to_string()))
     }
 
     /// Starts local hot-seat setup. The string `black` selects Black; other
@@ -393,6 +413,19 @@ mod tests {
     use super::*;
     use gotg_protocol::MaskedPiece;
 
+    #[test]
+    fn room_creation_request_uses_current_protocol_version() {
+        let game = WebGame::new();
+        let request: CreateRoomRequest = serde_json::from_str(
+            &game
+                .create_room_request_json("black")
+                .expect("serialize room request"),
+        )
+        .expect("decode room request");
+
+        assert_eq!(request.version, PROTOCOL_VERSION);
+        assert_eq!(request.first_player, Player::Black);
+    }
     #[test]
     fn deployment_flow_masks_opponent_ranks_in_serialized_state() {
         let mut game = WebGame::new();
