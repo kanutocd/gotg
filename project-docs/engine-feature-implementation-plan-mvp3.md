@@ -113,6 +113,6 @@ Do not claim cloud backup or cross-device history. If persistence is cleared or 
 
 ## Status updates
 
-Phase 1 now has a versioned shared format, core-backed validation, web storage controls, and Rust tests for validation and controller flows. `cargo test -p gotg-client -p gotg-web`, focused Clippy, Wasm checks, JavaScript syntax checks, and the web build have passed. The browser acceptance flow for save/reload/select/overwrite/delete still needs an interactive browser run before Phase 1 can be marked complete.
+Phase 1 now has a versioned shared format, core-backed validation, web storage controls, and Rust tests for validation and controller flows. `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` have passed, along with the focused client/web checks, Wasm check, JavaScript syntax check, and web build. The browser acceptance flow for save/reload/select/overwrite/delete still needs an interactive browser run before Phase 1 can be marked complete.
 
 Update this status and phase progress during delivery. Mark a phase implemented only after every in-scope acceptance criterion and verification has passed. Update [the architecture](architecture.md) only if delivered behavior changes durable system boundaries or decisions.
