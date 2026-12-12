@@ -48,21 +48,9 @@ pub enum DeploymentError {
 /// Returns whether a visible piece can be dropped on a destination in the current player view.
 /// This is UI guidance only; the authoritative game or server still validates submitted moves.
 pub fn is_legal_move_destination(view: &PlayerView, from: Position, to: Position) -> bool {
-    let is_turn =
-        matches!(&view.state, ViewGameState::InProgress { turn, .. } if *turn == view.viewer);
-    let source_is_visible = view.pieces.iter().any(|piece| {
-        piece.position == from
-            && piece.owner == view.viewer
-            && matches!(piece.piece, gotg_core::MaskedPiece::Visible(_))
-    });
-    let destination_is_friendly = view
-        .pieces
+    view.legal_move_destinations(from)
         .iter()
-        .any(|piece| piece.position == to && piece.owner == view.viewer);
-    is_turn
-        && source_is_visible
-        && from.row.abs_diff(to.row) + from.col.abs_diff(to.col) == 1
-        && !destination_is_friendly
+        .any(|destination| destination.position == to)
 }
 
 /// Shared hot-seat setup data used by the terminal, desktop, and browser frontends.
@@ -754,6 +742,89 @@ mod tests {
                 },
             })
             .collect()
+    }
+
+    #[test]
+    fn legal_move_helper_delegates_core_guidance_for_all_sources_and_destinations() {
+        let mut placements = Vec::with_capacity(42);
+        for (owner, army) in [
+            (Player::White, deployment(Player::White)),
+            (Player::Black, deployment(Player::Black)),
+        ] {
+            for (index, item) in army.into_iter().enumerate() {
+                placements.push(PlacedPiece {
+                    id: PieceId((index + usize::from(owner == Player::Black) * 21) as u32),
+                    owner,
+                    piece: item.piece,
+                    position: item.position,
+                });
+            }
+        }
+        let mut board = BoardState::setup(placements, Player::White).expect("valid setup");
+        let white_view = board.to_player_view(Player::White);
+
+        assert!(is_legal_move_destination(
+            &white_view,
+            Position { row: 0, col: 6 },
+            Position { row: 0, col: 7 },
+        ));
+        assert!(!is_legal_move_destination(
+            &white_view,
+            Position { row: 0, col: 6 },
+            Position { row: 0, col: 5 },
+        ));
+        assert!(!is_legal_move_destination(
+            &white_view,
+            Position { row: 5, col: 0 },
+            Position { row: 5, col: 1 },
+        ));
+
+        for piece in white_view
+            .pieces
+            .iter()
+            .filter(|piece| piece.owner == Player::White)
+        {
+            let core_destinations = white_view.legal_move_destinations(piece.position);
+            for row in 0..gotg_core::ROWS {
+                for col in 0..gotg_core::COLS {
+                    let to = Position { row, col };
+                    assert_eq!(
+                        is_legal_move_destination(&white_view, piece.position, to),
+                        core_destinations
+                            .iter()
+                            .any(|destination| destination.position == to),
+                        "guidance for {:?} -> {to:?}",
+                        piece.position
+                    );
+                }
+            }
+        }
+
+        board
+            .apply_action(GameAction::Move {
+                player: Player::White,
+                from: Position { row: 0, col: 6 },
+                to: Position { row: 0, col: 7 },
+            })
+            .expect("white move");
+        let wrong_turn = board.to_player_view(Player::White);
+        assert!(!is_legal_move_destination(
+            &wrong_turn,
+            Position { row: 0, col: 7 },
+            Position { row: 0, col: 8 },
+        ));
+
+        board
+            .apply_action(GameAction::OfferDraw {
+                player: Player::Black,
+            })
+            .expect("black draw offer");
+        let pending_draw = board.to_player_view(Player::Black);
+        assert!(!is_legal_move_destination(
+            &pending_draw,
+            Position { row: 5, col: 6 },
+            Position { row: 5, col: 7 },
+        ));
     }
 
     #[test]

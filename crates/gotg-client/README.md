@@ -29,7 +29,8 @@ let player_view = session.view().expect("initial player view");
 `ClientSession` exposes redacted `PlayerView` data rather than the full board.
 For network play, create `ClientSession::network(player)`, dispatch protocol
 commands, and pass server events to `receive`. The server remains authoritative;
-`is_legal_move_destination` is UI guidance only.
+`is_legal_move_destination` delegates to `PlayerView::legal_move_destinations`
+in `gotg-core` and is UI guidance only.
 
 Native applications can use `NetworkConnection` for shared HTTP room setup and
 WebSocket transport. `ClientConfig::from_env_and_args` reads the common startup
