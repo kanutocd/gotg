@@ -17,14 +17,15 @@
 //! ```
 
 use gotg_core::{
-    BoardState, ChallengeResult, GameAction, GameError, GameState, Piece, PieceId, PlacedPiece,
-    Player, PlayerView, Position, ViewGameState, ROSTER,
+    validate_deployment, BoardState, ChallengeResult, GameAction, GameError, GameState, Piece,
+    PieceId, PlacedPiece, Player, PlayerView, Position, ViewGameState, ROSTER,
 };
 use gotg_protocol::{
     ClientCommand, ClientMessage, DeploymentPiece, ServerEvent, ServerMessage, PROTOCOL_VERSION,
 };
 use rand::thread_rng;
 use rand::{seq::SliceRandom, Rng};
+use serde::{Deserialize, Serialize};
 #[cfg(not(target_arch = "wasm32"))]
 use std::io::{Read, Write};
 #[cfg(not(target_arch = "wasm32"))]
@@ -47,6 +48,86 @@ pub enum DeploymentError {
     Occupied,
     /// All roster pieces have already been placed.
     Complete,
+}
+
+/// Current version of the portable saved-formation JSON format.
+pub const SAVED_FORMATION_FORMAT_VERSION: u16 = 1;
+
+/// A named, versioned deployment belonging to one player.
+///
+/// The piece list contains exactly one player's 21 pieces and their home-zone
+/// coordinates. It contains no opponent data or match identifiers. Call
+/// [`Self::validate_for`] after decoding untrusted JSON and before using it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SavedFormation {
+    format_version: u16,
+    name: String,
+    pieces: Vec<DeploymentPiece>,
+}
+
+/// Validation failures for a saved formation.
+#[derive(Clone, Debug, Eq, PartialEq, Error)]
+pub enum SavedFormationError {
+    /// The saved file uses an unsupported format version.
+    #[error("unsupported saved formation format version {0}")]
+    UnsupportedVersion(u16),
+    /// Names must be non-empty after trimming and at most 48 characters long.
+    #[error("formation name must contain 1 to 48 characters after trimming")]
+    InvalidName,
+    /// The pieces do not form a valid deployment for the selected player.
+    #[error(transparent)]
+    InvalidDeployment(#[from] GameError),
+}
+
+impl SavedFormation {
+    /// Creates a saved formation after validating its name and full deployment.
+    pub fn new(
+        name: impl Into<String>,
+        pieces: Vec<DeploymentPiece>,
+        player: Player,
+    ) -> Result<Self, SavedFormationError> {
+        let formation = Self {
+            format_version: SAVED_FORMATION_FORMAT_VERSION,
+            name: name.into(),
+            pieces,
+        };
+        formation.validate_for(player)?;
+        Ok(formation)
+    }
+
+    /// Returns the format version stored in this formation.
+    pub fn format_version(&self) -> u16 {
+        self.format_version
+    }
+
+    /// Returns the player-facing formation name.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Returns this player's deployment pieces and positions.
+    pub fn pieces(&self) -> &[DeploymentPiece] {
+        &self.pieces
+    }
+
+    /// Validates the format, name, exact roster, coordinates, and home zone.
+    pub fn validate_for(&self, player: Player) -> Result<(), SavedFormationError> {
+        if self.format_version != SAVED_FORMATION_FORMAT_VERSION {
+            return Err(SavedFormationError::UnsupportedVersion(self.format_version));
+        }
+        let name_length = self.name.trim().chars().count();
+        if name_length == 0 || name_length > 48 {
+            return Err(SavedFormationError::InvalidName);
+        }
+        let deployment: Vec<_> = self
+            .pieces
+            .iter()
+            .map(|placed| (placed.piece, placed.position))
+            .collect();
+        validate_deployment(player, &deployment)?;
+        Ok(())
+    }
 }
 
 /// Returns whether a visible piece can be dropped on a destination in the current player view.
@@ -835,6 +916,54 @@ mod tests {
             ClientStartupMode::JoinRoom
         );
         assert!(parse_startup_mode("invalid").is_err());
+    }
+
+    #[test]
+    fn saved_formation_round_trips_and_validates_for_both_players() {
+        for player in [Player::White, Player::Black] {
+            let formation = SavedFormation::new("  Opening setup  ", deployment(player), player)
+                .expect("valid saved formation");
+            let json = serde_json::to_string(&formation).expect("encode formation");
+            let decoded: SavedFormation = serde_json::from_str(&json).expect("decode formation");
+
+            assert_eq!(decoded, formation);
+            assert_eq!(decoded.name(), "  Opening setup  ");
+            assert_eq!(decoded.format_version(), SAVED_FORMATION_FORMAT_VERSION);
+            decoded
+                .validate_for(player)
+                .expect("formation matches owner");
+            assert!(decoded.validate_for(player.opponent()).is_err());
+        }
+    }
+
+    #[test]
+    fn saved_formation_rejects_bad_names_versions_and_deployments() {
+        let pieces = deployment(Player::White);
+        assert!(matches!(
+            SavedFormation::new(" \n ", pieces.clone(), Player::White),
+            Err(SavedFormationError::InvalidName)
+        ));
+        assert!(matches!(
+            SavedFormation::new("x".repeat(49), pieces.clone(), Player::White),
+            Err(SavedFormationError::InvalidName)
+        ));
+
+        let mut wrong_version =
+            SavedFormation::new("Opening", pieces.clone(), Player::White).expect("valid formation");
+        wrong_version.format_version += 1;
+        assert!(matches!(
+            wrong_version.validate_for(Player::White),
+            Err(SavedFormationError::UnsupportedVersion(_))
+        ));
+
+        let mut invalid_roster = pieces;
+        invalid_roster.pop();
+        assert!(matches!(
+            SavedFormation::new("Opening", invalid_roster, Player::White),
+            Err(SavedFormationError::InvalidDeployment(
+                GameError::InvalidRoster
+            ))
+        ));
     }
 
     #[test]
