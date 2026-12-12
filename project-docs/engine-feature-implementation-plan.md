@@ -299,6 +299,6 @@ Use a seeded RNG in tests (for example `rand::rngs::StdRng` with `SeedableRng`) 
 - **P4-S1 complete:** added a core view-based destination query with occupancy-only opponent classification and authoritative move-parity/privacy tests.
 - **P4-S2 complete:** the shared client helper now delegates to the core query, with parity coverage across sources, board coordinates, and interaction states.
 - **P5-S1 complete:** added `randomize_deployment_with_rng`; the existing helper now delegates using the platform RNG.
-- **P5-S2 not started:** seeded reproducibility and native/Wasm target verification remain.
+- **P5-S2 complete:** seeded tests prove repeatable, valid deployments that preserve prior pieces; native client tests and the Wasm web build both pass.
 - Mark a feature implemented only after code and completion checks have been verified.
 - Update the architecture only if delivered changes alter durable system boundaries or decisions. Do not add links from the architecture to this plan.

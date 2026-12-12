@@ -781,6 +781,75 @@ mod tests {
         .is_ok());
     }
 
+    #[test]
+    fn same_seed_produces_valid_deployments_and_preserves_existing_pieces() {
+        use rand::{rngs::StdRng, SeedableRng};
+        use std::collections::BTreeSet;
+
+        for player in [Player::White, Player::Black] {
+            let start_row = if player == Player::White { 0 } else { 5 };
+            let opponent = player.opponent();
+            let opponent_start = if opponent == Player::White { 0 } else { 5 };
+            let existing = vec![
+                DeploymentPiece {
+                    piece: ARMY[0],
+                    position: Position {
+                        row: start_row,
+                        col: 0,
+                    },
+                },
+                DeploymentPiece {
+                    piece: ARMY[12],
+                    position: Position {
+                        row: start_row + 1,
+                        col: 8,
+                    },
+                },
+            ];
+            let opponent_existing = vec![DeploymentPiece {
+                piece: ARMY[0],
+                position: Position {
+                    row: opponent_start,
+                    col: 0,
+                },
+            }];
+            let mut first = [Vec::new(), Vec::new()];
+            let mut second = [Vec::new(), Vec::new()];
+            let player_index = usize::from(player == Player::Black);
+            let opponent_index = usize::from(opponent == Player::Black);
+            first[player_index] = existing.clone();
+            second[player_index] = existing.clone();
+            first[opponent_index] = opponent_existing.clone();
+            second[opponent_index] = opponent_existing.clone();
+
+            let mut first_rng = StdRng::seed_from_u64(0x5A1_2026);
+            let mut second_rng = StdRng::seed_from_u64(0x5A1_2026);
+            randomize_deployment_with_rng(&mut first, player, &mut first_rng);
+            randomize_deployment_with_rng(&mut second, player, &mut second_rng);
+
+            let army = &first[player_index];
+            assert_eq!(army, &second[player_index]);
+            assert_eq!(&army[..existing.len()], existing.as_slice());
+            assert_eq!(first[opponent_index], opponent_existing);
+            assert_eq!(second[opponent_index], first[opponent_index]);
+            assert_eq!(army.len(), ARMY.len());
+            assert!(gotg_core::validate_deployment(
+                player,
+                &army
+                    .iter()
+                    .map(|piece| (piece.piece, piece.position))
+                    .collect::<Vec<_>>()
+            )
+            .is_ok());
+
+            let squares: BTreeSet<_> = army.iter().map(|piece| piece.position).collect();
+            assert_eq!(squares.len(), ARMY.len());
+            assert!(army[existing.len()..].iter().all(|piece| {
+                piece.position.row >= start_row && piece.position.row < start_row + 3
+            }));
+        }
+    }
+
     fn deployment(owner: Player) -> Vec<DeploymentPiece> {
         ARMY.iter()
             .enumerate()
