@@ -6,8 +6,9 @@
 //! deployment choices.
 
 use gotg_core::{
-    validate_deployment, ChallengeResult, GameAction, GameError, LegalMoveOccupancy, MaskedPiece,
-    Piece, PieceId, Player, PlayerView, Position, ViewGameState, ROSTER,
+    validate_deployment, ChallengeResult, GameAction, GameError, GameRecorder, GameState,
+    GameTransition, LegalMoveOccupancy, MaskedPiece, Piece, PieceId, Player, PlayerView, Position,
+    ViewGameState, ROSTER,
 };
 use rand::{rngs::StdRng, seq::SliceRandom, Rng, SeedableRng};
 use thiserror::Error;
@@ -117,6 +118,218 @@ pub enum IntelligenceError {
 pub struct PracticePolicy {
     seed: u64,
     budget: CandidateBudget,
+}
+
+/// Board occupant for a spectator frame. It intentionally has no rank field.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SpectatorPiece {
+    /// Opaque identity suitable for stable rendering only.
+    pub id: PieceId,
+    /// Owning side, which is public.
+    pub owner: Player,
+    /// Public position.
+    pub position: Position,
+}
+
+/// Rank-free snapshot intended for a live agent-versus-agent spectator.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SpectatorFrame {
+    /// Version of this frame shape.
+    pub version: u16,
+    /// Public game lifecycle and turn.
+    pub state: ViewGameState,
+    /// Public piece positions and owners, without ranks.
+    pub pieces: Vec<SpectatorPiece>,
+    /// Public result of the most recent action, if any.
+    pub last_transition: Option<GameTransition>,
+}
+
+/// Result of one accepted agent turn in a local autoplay demo.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DemoStep {
+    /// Rank-free spectator snapshot after the accepted action.
+    pub frame: SpectatorFrame,
+    /// Player who just acted.
+    pub actor: Player,
+}
+
+/// Errors from local agent match orchestration.
+#[derive(Clone, Debug, Eq, PartialEq, Error)]
+pub enum MatchError {
+    /// Core rejected a deployment or action.
+    #[error("core rejected match operation: {0}")]
+    Core(#[from] GameError),
+    /// The requested human side is controlled by the agent.
+    #[error("action is not from the human side")]
+    NotHumanSide,
+    /// A policy failed to produce a move.
+    #[error("agent could not choose a move: {0}")]
+    Policy(#[from] IntelligenceError),
+    /// The game has ended and has no active turn.
+    #[error("match has finished")]
+    Finished,
+}
+
+/// Local match between a human side and one practice agent.
+///
+/// This runner keeps the complete recorder private. The human receives only
+/// their `PlayerView`; the agent receives only its own `PlayerView` plus public
+/// events. Each accepted move still goes through `GameRecorder`.
+pub struct PracticeMatch {
+    recorder: GameRecorder,
+    human: Player,
+    agent: PracticePolicy,
+    public_events: Vec<PublicObservation>,
+}
+
+/// Local two-agent demo. Public consumers receive only rank-free frames.
+pub struct AutoplayMatch {
+    recorder: GameRecorder,
+    policies: [PracticePolicy; 2],
+    last_transition: Option<GameTransition>,
+}
+
+impl PracticeMatch {
+    /// Starts a validated local match with one human and one practice agent.
+    pub fn new(
+        white: Vec<gotg_core::PlacedPiece>,
+        black: Vec<gotg_core::PlacedPiece>,
+        first: Player,
+        human: Player,
+        seed: u64,
+        budget: CandidateBudget,
+    ) -> Result<Self, MatchError> {
+        let recorder = GameRecorder::new(white.into_iter().chain(black).collect(), first)?;
+        Ok(Self {
+            recorder,
+            human,
+            agent: PracticePolicy::new(seed, budget),
+            public_events: Vec::new(),
+        })
+    }
+
+    /// Returns the human's redacted view.
+    pub fn human_view(&self) -> PlayerView {
+        self.recorder.board().to_player_view(self.human)
+    }
+
+    /// Applies a human action through the core recorder.
+    pub fn human_action(&mut self, action: GameAction) -> Result<GameTransition, MatchError> {
+        let player = action_player(&action);
+        if player != self.human {
+            return Err(MatchError::NotHumanSide);
+        }
+        let transition = self.recorder.apply_action(action)?;
+        self.public_events.push(observation_from(&transition));
+        Ok(transition)
+    }
+
+    /// Lets the agent act if it has the turn, returning `None` otherwise.
+    pub fn agent_turn(&mut self) -> Result<Option<GameTransition>, MatchError> {
+        let player = self.human.opponent();
+        if active_player(self.recorder.board().state()) != Some(player) {
+            return Ok(None);
+        }
+        let view = self.recorder.board().to_player_view(player);
+        let action = self.agent.choose_move(&view, &self.public_events)?;
+        let transition = self.recorder.apply_action(action)?;
+        self.public_events.push(observation_from(&transition));
+        Ok(Some(transition))
+    }
+}
+
+impl AutoplayMatch {
+    /// Starts a validated agent-versus-agent game with independently seeded policies.
+    pub fn new(
+        white: Vec<gotg_core::PlacedPiece>,
+        black: Vec<gotg_core::PlacedPiece>,
+        first: Player,
+        white_seed: u64,
+        black_seed: u64,
+        budget: CandidateBudget,
+    ) -> Result<Self, MatchError> {
+        let recorder = GameRecorder::new(white.into_iter().chain(black).collect(), first)?;
+        Ok(Self {
+            recorder,
+            policies: [
+                PracticePolicy::new(white_seed, budget),
+                PracticePolicy::new(black_seed, budget),
+            ],
+            last_transition: None,
+        })
+    }
+
+    /// Returns a rank-free live spectator frame.
+    pub fn frame(&self) -> SpectatorFrame {
+        spectator_frame(self.recorder.board(), self.last_transition.clone())
+    }
+
+    /// Applies one agent action and returns a rank-free frame.
+    pub fn step(&mut self) -> Result<DemoStep, MatchError> {
+        let actor = active_player(self.recorder.board().state()).ok_or(MatchError::Finished)?;
+        let view = self.recorder.board().to_player_view(actor);
+        let policy = self.policies[usize::from(actor == Player::Black)];
+        let action = policy.choose_move(&view, &[])?;
+        let transition = self.recorder.apply_action(action)?;
+        self.last_transition = Some(transition);
+        Ok(DemoStep {
+            actor,
+            frame: self.frame(),
+        })
+    }
+}
+
+fn active_player(state: &GameState) -> Option<Player> {
+    match state {
+        GameState::InProgress { turn, .. } => Some(*turn),
+        GameState::Setup | GameState::Finished(_) => None,
+    }
+}
+
+fn action_player(action: &GameAction) -> Player {
+    match action {
+        GameAction::Move { player, .. }
+        | GameAction::OfferDraw { player }
+        | GameAction::RespondDraw { player, .. }
+        | GameAction::Resign { player } => *player,
+    }
+}
+
+fn observation_from(transition: &GameTransition) -> PublicObservation {
+    PublicObservation {
+        action: transition.action.clone(),
+        challenge: transition.challenge,
+        removed: transition.removed.clone(),
+    }
+}
+
+fn spectator_frame(
+    board: &gotg_core::BoardState,
+    last_transition: Option<GameTransition>,
+) -> SpectatorFrame {
+    let state = match board.state() {
+        GameState::Setup => ViewGameState::Setup,
+        GameState::InProgress {
+            turn, pending_draw, ..
+        } => ViewGameState::InProgress {
+            turn: *turn,
+            pending_draw: *pending_draw,
+        },
+        GameState::Finished(reason) => ViewGameState::Finished(*reason),
+    };
+    SpectatorFrame {
+        version: 1,
+        state,
+        pieces: board
+            .pieces()
+            .map(|piece| SpectatorPiece {
+                id: piece.id,
+                owner: piece.owner,
+                position: piece.position,
+            })
+            .collect(),
+        last_transition,
+    }
 }
 
 impl PracticePolicy {
@@ -542,5 +755,96 @@ mod tests {
             policy.choose_move(&first_view, &[]),
             policy.choose_move(&second_view, &[])
         );
+    }
+
+    #[test]
+    fn autoplay_steps_are_reproducible_and_spectator_frames_have_no_ranks() {
+        let make_demo = || {
+            AutoplayMatch::new(
+                full_setup(false)
+                    .iter()
+                    .filter(|piece| piece.owner == Player::White)
+                    .cloned()
+                    .collect(),
+                full_setup(false)
+                    .into_iter()
+                    .filter(|piece| piece.owner == Player::Black)
+                    .collect(),
+                Player::White,
+                101,
+                202,
+                CandidateBudget::default(),
+            )
+            .expect("valid demo setup")
+        };
+        let mut first = make_demo();
+        let mut second = make_demo();
+        assert_eq!(first.frame(), second.frame());
+        for _ in 0..64 {
+            match (first.step(), second.step()) {
+                (Ok(first_step), Ok(second_step)) => {
+                    assert_eq!(first_step, second_step);
+                    assert!(first_step.frame.pieces.len() <= 42);
+                }
+                (Err(MatchError::Finished), Err(MatchError::Finished)) => break,
+                (first_result, second_result) => {
+                    panic!("deterministic demos diverged: {first_result:?} / {second_result:?}")
+                }
+            }
+        }
+        let frame = first.frame();
+        assert!(frame.pieces.iter().all(|piece| piece.position.row < 8));
+    }
+
+    #[test]
+    fn practice_match_exposes_human_view_and_applies_agent_turn_through_core() {
+        let setup = full_setup(false);
+        let mut game = PracticeMatch::new(
+            setup
+                .iter()
+                .filter(|piece| piece.owner == Player::White)
+                .cloned()
+                .collect(),
+            setup
+                .into_iter()
+                .filter(|piece| piece.owner == Player::Black)
+                .collect(),
+            Player::White,
+            Player::White,
+            42,
+            CandidateBudget::default(),
+        )
+        .expect("valid practice match");
+        let view = game.human_view();
+        assert!(view
+            .pieces
+            .iter()
+            .filter(|piece| piece.owner == Player::Black)
+            .all(|piece| matches!(piece.piece, MaskedPiece::Hidden { .. })));
+        assert!(game
+            .agent_turn()
+            .expect("agent has no first turn")
+            .is_none());
+        let (source, destination) = view
+            .pieces
+            .iter()
+            .filter(|piece| piece.owner == Player::White)
+            .find_map(|piece| {
+                view.legal_move_destinations(piece.position)
+                    .first()
+                    .map(|destination| (piece.position, destination.position))
+            })
+            .expect("white piece");
+        game.human_action(GameAction::Move {
+            player: Player::White,
+            from: source,
+            to: destination,
+        })
+        .expect("core accepts human move");
+        assert!(game
+            .agent_turn()
+            .expect("core accepts agent move")
+            .is_some());
+        assert_eq!(game.human_view().viewer, Player::White);
     }
 }
