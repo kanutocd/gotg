@@ -202,6 +202,7 @@ pub struct PracticeMatch {
 pub struct AutoplayMatch {
     recorder: GameRecorder,
     policies: [PracticePolicy; 2],
+    public_events: Vec<PublicObservation>,
     last_transition: Option<GameTransition>,
 }
 
@@ -215,11 +216,32 @@ impl PracticeMatch {
         seed: u64,
         budget: CandidateBudget,
     ) -> Result<Self, MatchError> {
+        Self::new_with_level(
+            white,
+            black,
+            first,
+            human,
+            seed,
+            budget,
+            IntelligenceLevel::Practice,
+        )
+    }
+
+    /// Starts a validated local match with a human and the selected policy level.
+    pub fn new_with_level(
+        white: Vec<gotg_core::PlacedPiece>,
+        black: Vec<gotg_core::PlacedPiece>,
+        first: Player,
+        human: Player,
+        seed: u64,
+        budget: CandidateBudget,
+        level: IntelligenceLevel,
+    ) -> Result<Self, MatchError> {
         let recorder = GameRecorder::new(white.into_iter().chain(black).collect(), first)?;
         Ok(Self {
             recorder,
             human,
-            agent: PracticePolicy::new(seed, budget),
+            agent: PracticePolicy::with_level(seed, budget, level),
             public_events: Vec::new(),
         })
     }
@@ -264,13 +286,35 @@ impl AutoplayMatch {
         black_seed: u64,
         budget: CandidateBudget,
     ) -> Result<Self, MatchError> {
+        Self::new_with_levels(
+            white,
+            black,
+            first,
+            white_seed,
+            black_seed,
+            budget,
+            [IntelligenceLevel::Practice, IntelligenceLevel::Practice],
+        )
+    }
+
+    /// Starts a validated demo with an independently selected level for each side.
+    pub fn new_with_levels(
+        white: Vec<gotg_core::PlacedPiece>,
+        black: Vec<gotg_core::PlacedPiece>,
+        first: Player,
+        white_seed: u64,
+        black_seed: u64,
+        budget: CandidateBudget,
+        levels: [IntelligenceLevel; 2],
+    ) -> Result<Self, MatchError> {
         let recorder = GameRecorder::new(white.into_iter().chain(black).collect(), first)?;
         Ok(Self {
             recorder,
             policies: [
-                PracticePolicy::new(white_seed, budget),
-                PracticePolicy::new(black_seed, budget),
+                PracticePolicy::with_level(white_seed, budget, levels[0]),
+                PracticePolicy::with_level(black_seed, budget, levels[1]),
             ],
+            public_events: Vec::new(),
             last_transition: None,
         })
     }
@@ -285,8 +329,9 @@ impl AutoplayMatch {
         let actor = active_player(self.recorder.board().state()).ok_or(MatchError::Finished)?;
         let view = self.recorder.board().to_player_view(actor);
         let policy = self.policies[usize::from(actor == Player::Black)];
-        let action = policy.choose_move(&view, &[])?;
+        let action = policy.choose_move(&view, &self.public_events)?;
         let transition = self.recorder.apply_action(action)?;
+        self.public_events.push(observation_from(&transition));
         self.last_transition = Some(transition);
         Ok(DemoStep {
             actor,

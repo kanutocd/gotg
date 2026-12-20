@@ -7,8 +7,8 @@ use gotg_client::{
 };
 use gotg_core::{GameAction, PieceId, PlacedPiece};
 use gotg_intelligence::{
-    AutoplayMatch, CandidateBudget, DeploymentCandidate, ManualPlacement, PracticeMatch,
-    PracticePolicy, SpectatorFrame,
+    AutoplayMatch, CandidateBudget, DeploymentCandidate, IntelligenceLevel, ManualPlacement,
+    PracticeMatch, PracticePolicy, SpectatorFrame,
 };
 use gotg_protocol::{
     ChallengeResult, ClientCommand, MaskedPiece, Piece, Player, Position, ServerEvent,
@@ -50,6 +50,7 @@ struct GameApp {
     smart_candidate: Option<DeploymentCandidate>,
     smart_ordinal: u64,
     smart_budget: usize,
+    intelligence_level: IntelligenceLevel,
     local_practice: Option<PracticeMatch>,
     autoplay: Option<AutoplayMatch>,
     autoplay_running: bool,
@@ -96,6 +97,7 @@ impl GameApp {
             smart_candidate: None,
             smart_ordinal: 0,
             smart_budget: 32,
+            intelligence_level: IntelligenceLevel::Practice,
             local_practice: None,
             autoplay: None,
             autoplay_running: false,
@@ -140,8 +142,12 @@ impl GameApp {
             }
         } else if let LocalMode::Practice(human) = self.local_mode {
             let agent = human.opponent();
-            let candidate = PracticePolicy::new(0xA17E, CandidateBudget::default())
-                .deployment_candidate(agent, &[], 0);
+            let candidate = PracticePolicy::with_level(
+                0xA17E,
+                CandidateBudget::default(),
+                self.intelligence_level,
+            )
+            .deployment_candidate(agent, &[], 0);
             match candidate {
                 Ok(candidate) => {
                     let white = if human == Player::White {
@@ -154,13 +160,14 @@ impl GameApp {
                     } else {
                         deployment_with_ids(Player::Black, &candidate_deployment(&candidate))
                     };
-                    match PracticeMatch::new(
+                    match PracticeMatch::new_with_level(
                         white,
                         black,
                         self.setup.first_player,
                         human,
                         0xA17E,
                         CandidateBudget::default(),
+                        self.intelligence_level,
                     ) {
                         Ok(mut game) => {
                             let initial_agent_error = game.agent_turn().err();
@@ -197,11 +204,9 @@ impl GameApp {
             return;
         };
         let seed = 0x51A1;
-        match PracticePolicy::new(seed, budget).deployment_candidate(
-            player,
-            &manual,
-            self.smart_ordinal,
-        ) {
+        match PracticePolicy::with_level(seed, budget, self.intelligence_level)
+            .deployment_candidate(player, &manual, self.smart_ordinal)
+        {
             Ok(candidate) => {
                 self.smart_candidate = Some(candidate);
                 self.notice = format!(
@@ -228,21 +233,24 @@ impl GameApp {
     }
 
     fn start_autoplay(&mut self) {
-        let white_candidate = PracticePolicy::new(101, CandidateBudget::default())
-            .deployment_candidate(Player::White, &[], 0);
-        let black_candidate = PracticePolicy::new(202, CandidateBudget::default())
-            .deployment_candidate(Player::Black, &[], 0);
+        let white_candidate =
+            PracticePolicy::with_level(101, CandidateBudget::default(), self.intelligence_level)
+                .deployment_candidate(Player::White, &[], 0);
+        let black_candidate =
+            PracticePolicy::with_level(202, CandidateBudget::default(), self.intelligence_level)
+                .deployment_candidate(Player::Black, &[], 0);
         let (Ok(white), Ok(black)) = (white_candidate, black_candidate) else {
             self.notice = "Could not generate demo formations.".into();
             return;
         };
-        let game = AutoplayMatch::new(
+        let game = AutoplayMatch::new_with_levels(
             deployment_with_ids(Player::White, &candidate_deployment(&white)),
             deployment_with_ids(Player::Black, &candidate_deployment(&black)),
             self.setup.first_player,
             101,
             202,
             CandidateBudget::default(),
+            [self.intelligence_level, self.intelligence_level],
         );
         match game {
             Ok(game) => {
@@ -782,7 +790,31 @@ impl eframe::App for GameApp {
                                     self.finish_deployment(player);
                                     }
                                     ui.separator();
-                                    ui.label("Smartness (candidate search budget)");
+                                    ui.label("Intelligence level");
+                                    egui::ComboBox::from_id_salt("intelligence-level")
+                                        .selected_text(match self.intelligence_level {
+                                            IntelligenceLevel::Practice => "Practice",
+                                            IntelligenceLevel::Standard => "Standard",
+                                            IntelligenceLevel::Strong => "Strong",
+                                        })
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(
+                                                &mut self.intelligence_level,
+                                                IntelligenceLevel::Practice,
+                                                "Practice",
+                                            );
+                                            ui.selectable_value(
+                                                &mut self.intelligence_level,
+                                                IntelligenceLevel::Standard,
+                                                "Standard",
+                                            );
+                                            ui.selectable_value(
+                                                &mut self.intelligence_level,
+                                                IntelligenceLevel::Strong,
+                                                "Strong",
+                                            );
+                                        });
+                                    ui.label("Candidate search budget");
                                     egui::ComboBox::from_id_salt("smart-budget")
                                         .selected_text(match self.smart_budget {
                                             1 => "Quick",

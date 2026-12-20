@@ -10,7 +10,7 @@ This file records released behavior and meaningful changes prepared for the next
 
 ### Implementation status
 
-- Phase 3 policy API and crate-level scripted checks are implemented. Desktop tier selection and the multi-seed calibration procedure are still in progress; this entry does not claim the full feature plan is complete.
+- Phase 3 policy API and desktop tier selection are implemented. The multi-seed calibration procedure is still in progress; this entry does not claim the full feature plan is complete.
 - Phase 2 desktop UI behavior has automated checks; manual visual review remains pending because no computer-use app surface was available.
 
 ## `0.2.0`
