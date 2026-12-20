@@ -20,7 +20,10 @@ use gotg_client::{
     ClientStatus, DeploymentError, HotSeatSetup, SavedFormation,
 };
 use gotg_core::{GameAction, PieceId, PlacedPiece};
-use gotg_intelligence::{CandidateBudget, IntelligenceLevel, PracticeMatch, PracticePolicy};
+use gotg_intelligence::{
+    CandidateBudget, DeploymentCandidate, IntelligenceLevel, ManualPlacement, PracticeMatch,
+    PracticePolicy,
+};
 use gotg_protocol::{
     ChallengeResult, ClientCommand, CreateRoomRequest, DeploymentPiece, MaskedPiece, Player,
     Position, PublicGameHistory, ViewGameState, PROTOCOL_VERSION, PUBLIC_GAME_HISTORY_VERSION,
@@ -53,6 +56,8 @@ pub struct WebGame {
     last_deployment_player: Option<Player>,
     practice_settings: Option<PracticeSettings>,
     practice: Option<PracticeMatch>,
+    smart_candidate: Option<DeploymentCandidate>,
+    smart_ordinal: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -77,6 +82,8 @@ impl WebGame {
             last_deployment_player: None,
             practice_settings: None,
             practice: None,
+            smart_candidate: None,
+            smart_ordinal: 0,
         }
     }
 
@@ -107,6 +114,8 @@ impl WebGame {
         self.last_deployment_player = None;
         self.practice_settings = None;
         self.practice = None;
+        self.smart_candidate = None;
+        self.smart_ordinal = 0;
         self.setup.first_player = if first_player.eq_ignore_ascii_case("black") {
             Player::Black
         } else {
@@ -143,6 +152,8 @@ impl WebGame {
         self.outgoing = None;
         self.last_deployment_player = None;
         self.practice = None;
+        self.smart_candidate = None;
+        self.smart_ordinal = 0;
         self.practice_settings = Some(PracticeSettings {
             human,
             level,
@@ -167,6 +178,8 @@ impl WebGame {
         self.last_deployment_player = None;
         self.practice_settings = None;
         self.practice = None;
+        self.smart_candidate = None;
+        self.smart_ordinal = 0;
         self.session = Some(ClientSession::network(player));
         self.screen = Screen::Deploy(player);
         self.notice = format!("Connected as {player:?}. Deploy privately.");
@@ -224,6 +237,10 @@ impl WebGame {
             self.notice = "Deployment is not active.".into();
             return;
         };
+        if self.smart_candidate.is_some() {
+            self.notice = "Accept, reroll, or discard the smart deployment preview first.".into();
+            return;
+        }
         let Some(position) = Position::new(row, col) else {
             self.notice = "Choose a board square.".into();
             return;
@@ -253,9 +270,82 @@ impl WebGame {
             self.notice = "Deployment is not active.".into();
             return;
         };
+        if self.smart_candidate.is_some() {
+            self.notice = "Accept, reroll, or discard the smart deployment preview first.".into();
+            return;
+        }
         randomize_deployment(&mut self.setup.deployments, player);
         self.last_deployment_player = Some(player);
         self.notice = "Deployment complete. Save it or continue.".into();
+    }
+
+    /// Creates a reproducible smart deployment preview for the current practice side.
+    pub fn preview_smart_deployment(&mut self) {
+        let Screen::Deploy(player) = self.screen else {
+            self.notice = "Smart deployment is available during setup.".into();
+            return;
+        };
+        let Some(settings) = self.practice_settings else {
+            self.notice = "Smart deployment is available in local intelligence practice.".into();
+            return;
+        };
+        let manual: Vec<_> = self.setup.deployments[player_index(player)]
+            .iter()
+            .map(|placement| ManualPlacement {
+                piece: placement.piece,
+                position: placement.position,
+            })
+            .collect();
+        match PracticePolicy::with_level(0x51A1, settings.budget, settings.level)
+            .deployment_candidate(player, &manual, self.smart_ordinal)
+        {
+            Ok(candidate) => {
+                self.smart_candidate = Some(candidate);
+                self.notice = format!(
+                    "Smart deployment preview {} is ready.",
+                    self.smart_ordinal + 1
+                );
+            }
+            Err(error) => self.notice = format!("Could not preview deployment: {error}"),
+        }
+    }
+
+    /// Requests the next deterministic smart deployment candidate.
+    pub fn reroll_smart_deployment(&mut self) {
+        if self.smart_candidate.is_none() {
+            self.notice = "Preview a smart deployment before rerolling.".into();
+            return;
+        }
+        self.smart_ordinal = self.smart_ordinal.wrapping_add(1);
+        self.preview_smart_deployment();
+    }
+
+    /// Accepts the current smart deployment and continues local practice setup.
+    pub fn accept_smart_deployment(&mut self) {
+        let Screen::Deploy(player) = self.screen else {
+            self.notice = "There is no deployment to accept.".into();
+            return;
+        };
+        let Some(candidate) = self.smart_candidate.take() else {
+            self.notice = "Preview a smart deployment before accepting it.".into();
+            return;
+        };
+        self.setup.deployments[player_index(player)] = candidate
+            .placements
+            .into_iter()
+            .map(|placement| DeploymentPiece {
+                piece: placement.piece,
+                position: placement.position,
+            })
+            .collect();
+        self.submit_deployment(player);
+    }
+
+    /// Discards the preview while keeping the player's manual placements.
+    pub fn discard_smart_deployment(&mut self) {
+        if self.smart_candidate.take().is_some() {
+            self.notice = "Smart deployment preview discarded; manual placements kept.".into();
+        }
     }
 
     /// Moves a placed piece to another empty square in the active player's home zone.
@@ -264,6 +354,10 @@ impl WebGame {
             self.notice = "Deployment editing is not active.".into();
             return;
         };
+        if self.smart_candidate.is_some() {
+            self.notice = "Accept, reroll, or discard the smart deployment preview first.".into();
+            return;
+        }
         let (Some(from), Some(to)) = (
             Position::new(from_row, from_col),
             Position::new(to_row, to_col),
@@ -309,6 +403,9 @@ impl WebGame {
         let Screen::Deploy(player) = self.screen else {
             return Err("Deployment is not active.".into());
         };
+        if self.smart_candidate.is_some() {
+            return Err("Accept, reroll, or discard the smart deployment preview first.".into());
+        }
         let formation: SavedFormation = serde_json::from_str(formation_json)
             .map_err(|error| format!("Invalid saved formation: {error}"))?;
         formation
@@ -424,20 +521,34 @@ impl WebGame {
             Screen::Waiting => ("waiting", "", false),
         };
         let placed = match self.screen {
+            Screen::Deploy(_) if self.smart_candidate.is_some() => ROSTER.len(),
             Screen::Deploy(player) => self.setup.deployments[player_index(player)].len(),
             _ => 0,
         };
         let next_piece = match self.screen {
-            Screen::Deploy(player) => ROSTER
+            Screen::Deploy(player) if self.smart_candidate.is_none() => ROSTER
                 .get(self.setup.deployments[player_index(player)].len())
                 .map(|piece| format!("{piece:?}")),
             _ => None,
         };
         let deployment = match self.screen {
-            Screen::Deploy(player) => {
-                serde_json::to_string(&self.setup.deployments[player_index(player)])
-                    .unwrap_or_else(|_| "[]".into())
-            }
+            Screen::Deploy(player) => self.smart_candidate.as_ref().map_or_else(
+                || {
+                    serde_json::to_string(&self.setup.deployments[player_index(player)])
+                        .unwrap_or_else(|_| "[]".into())
+                },
+                |candidate| {
+                    let placements: Vec<_> = candidate
+                        .placements
+                        .iter()
+                        .map(|placement| DeploymentPiece {
+                            piece: placement.piece,
+                            position: placement.position,
+                        })
+                        .collect();
+                    serde_json::to_string(&placements).unwrap_or_else(|_| "[]".into())
+                },
+            ),
             _ => "[]".into(),
         };
         let view = self
@@ -456,13 +567,20 @@ impl WebGame {
         let budget = self
             .practice_settings
             .map(|settings| settings.budget.limit());
+        let preview = self.smart_candidate.is_some();
+        let ordinal = self
+            .smart_candidate
+            .as_ref()
+            .map(|candidate| candidate.ordinal);
         format!(
-            "{{\"phase\":{},\"player\":{},\"setup_handoff\":{},\"placed\":{},\"next_piece\":{},\"deployment\":{},\"notice\":{},\"view\":{},\"network\":{},\"practice\":{},\"intelligence_level\":{},\"intelligence_budget\":{}}}",
+            "{{\"phase\":{},\"player\":{},\"setup_handoff\":{},\"placed\":{},\"next_piece\":{},\"deployment\":{},\"notice\":{},\"view\":{},\"network\":{},\"practice\":{},\"intelligence_level\":{},\"intelligence_budget\":{},\"deployment_preview\":{},\"candidate_ordinal\":{}}}",
             json_string(phase), json_string(player), setup_handoff, placed,
             next_piece.map(|piece| json_string(&piece)).unwrap_or_else(|| "null".into()),
             deployment, json_string(&self.notice), view, self.network_mode, practice,
             level.map(json_string).unwrap_or_else(|| "null".into()),
-            budget.map(|value| value.to_string()).unwrap_or_else(|| "null".into())
+            budget.map(|value| value.to_string()).unwrap_or_else(|| "null".into()),
+            preview,
+            ordinal.map(|value| value.to_string()).unwrap_or_else(|| "null".into())
         )
     }
 
@@ -982,6 +1100,48 @@ mod tests {
         game.start_practice("white", "white", "practice", 257);
         assert_eq!(game.screen, Screen::Setup);
         assert!(game.practice_settings.is_none());
+    }
+
+    #[test]
+    fn smart_deployment_rerolls_keep_manual_placements_and_require_acceptance() {
+        let mut game = WebGame::new();
+        game.start_practice("white", "white", "standard", 32);
+        game.deploy(0, 0);
+        game.deploy(0, 1);
+        let manual = game.setup.deployments[0].clone();
+
+        game.preview_smart_deployment();
+        let first: serde_json::Value =
+            serde_json::from_str(&game.state_json()).expect("valid first preview state");
+        assert_eq!(first["deployment_preview"], true);
+        assert_eq!(first["candidate_ordinal"], 0);
+        assert_eq!(first["placed"], 21);
+        assert_eq!(first["deployment"].as_array().map(Vec::len), Some(21));
+
+        game.deploy(0, 2);
+        assert_eq!(game.setup.deployments[0], manual);
+        game.reroll_smart_deployment();
+        let second: serde_json::Value =
+            serde_json::from_str(&game.state_json()).expect("valid rerolled preview state");
+        assert_eq!(second["candidate_ordinal"], 1);
+        assert_eq!(second["deployment"].as_array().map(Vec::len), Some(21));
+        assert_eq!(game.setup.deployments[0], manual);
+
+        game.discard_smart_deployment();
+        assert!(game.smart_candidate.is_none());
+        assert_eq!(game.setup.deployments[0], manual);
+        game.preview_smart_deployment();
+        game.accept_smart_deployment();
+        assert_eq!(game.setup.deployments[0].len(), 21);
+        assert_eq!(game.screen, Screen::Playing);
+        let state: serde_json::Value =
+            serde_json::from_str(&game.state_json()).expect("valid accepted practice state");
+        assert!(state["view"]["pieces"]
+            .as_array()
+            .expect("player view")
+            .iter()
+            .filter(|piece| piece["owner"] == "Black")
+            .all(|piece| piece["piece"]["visibility"] == "hidden"));
     }
 
     #[test]
