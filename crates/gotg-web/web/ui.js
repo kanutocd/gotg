@@ -14,6 +14,7 @@ const shortNames = {
 const app = document.querySelector("#app");
 const notice = document.querySelector("#notice");
 const formationsStorageKey = "gotg.saved-formations.v1";
+const matchesStorageKey = "gotg.completed-matches.v1";
 let selected = null;
 let selectedDeployment = null;
 let activeDrag = null;
@@ -21,6 +22,10 @@ let suppressClickAfterDrag = false;
 let socket = null;
 let pendingPayload = null;
 let roomCode = new URLSearchParams(window.location.search).get("room") ?? "";
+let showingMatchLibrary = false;
+let replayMatchId = null;
+let replayStep = 0;
+let savedHistoryIds = new Set();
 
 await init();
 const game = new WebGame();
@@ -36,6 +41,47 @@ function readSavedFormations() {
 }
 function writeSavedFormations(formations) {
   window.localStorage.setItem(formationsStorageKey, JSON.stringify(formations));
+}
+function readMatchLibrary() {
+  const raw = window.localStorage.getItem(matchesStorageKey);
+  if (raw === null) return { matches: [], invalidCount: 0 };
+  const store = JSON.parse(raw);
+  if (store?.format_version !== 1 || !Array.isArray(store.matches)) {
+    throw new Error("Saved match library uses an unsupported format.");
+  }
+  const matches = [];
+  let invalidCount = 0;
+  for (const entry of store.matches) {
+    try {
+      if (typeof entry?.id !== "string" || !Number.isFinite(Date.parse(entry.completed_at))) throw new Error("invalid match metadata");
+      const history = JSON.parse(game.validate_completed_history_json(JSON.stringify(entry.history)));
+      if (entry.viewer !== history.viewer) throw new Error("viewer does not match history");
+      matches.push({ ...entry, history });
+    } catch {
+      invalidCount += 1;
+    }
+  }
+  return { matches, invalidCount };
+}
+function writeMatchLibrary(matches) {
+  window.localStorage.setItem(matchesStorageKey, JSON.stringify({ format_version: 1, matches }));
+}
+function saveCompletedHistory() {
+  const historyJson = game.completed_history_json();
+  if (!historyJson) return;
+  const history = JSON.parse(game.validate_completed_history_json(historyJson));
+  const key = JSON.stringify(history);
+  if (savedHistoryIds.has(key)) return;
+  const { matches } = readMatchLibrary();
+  if (matches.some((entry) => JSON.stringify(entry.history) === key)) {
+    savedHistoryIds.add(key);
+    return;
+  }
+  const completedAt = new Date().toISOString();
+  const id = `${Date.now()}-${history.viewer}-${Math.random().toString(36).slice(2)}`;
+  matches.unshift({ id, completed_at: completedAt, viewer: history.viewer, history });
+  writeMatchLibrary(matches);
+  savedHistoryIds.add(key);
 }
 function selectedFormationIndex(select) {
   if (!select || select.value === "") return null;
@@ -118,19 +164,77 @@ function boardMarkup(view, deployment, cursor = null) {
   }
   return `${html}</tbody></table>`;
 }
+function outcomeLabel(reason) {
+  if (reason === "Draw") return "Draw";
+  const [kind, details] = Object.entries(reason ?? {})[0] ?? ["Unknown", {}];
+  if (kind === "Resigned") return `${details.player === "White" ? "Black" : "White"} won by resignation`;
+  if (kind === "FlagCaptured" || kind === "FlagReachedEnd") return `${details.winner} won`;
+  return "Match completed";
+}
+function renderMatchLibrary() {
+  const returnToFinished = state().phase === "finished";
+  let library;
+  let error = "";
+  try { library = readMatchLibrary(); }
+  catch (problem) { error = problem.message ?? String(problem); library = { matches: [], invalidCount: 0 }; }
+  const selectedMatch = library.matches.find((entry) => entry.id === replayMatchId);
+  if (replayMatchId && !selectedMatch) replayMatchId = null;
+  if (selectedMatch) {
+    const history = selectedMatch.history;
+    const step = Math.max(0, Math.min(replayStep, history.events.length));
+    replayStep = step;
+    const view = step === 0 ? history.initial_view : history.events[step - 1].view;
+    const event = step === 0 ? null : history.events[step - 1];
+    app.innerHTML = `<section class="match"><div class="board-wrap">${boardMarkup(view, [])}</div><aside class="side-panel"><h2>Match replay</h2><p>${escapeHtml(outcomeLabel(history.final_view.state.Finished))}</p><p>Completed ${escapeHtml(new Date(selectedMatch.completed_at).toLocaleString())}</p><p>Viewing ${view.viewer}'s redacted history</p><p>Step ${step} of ${history.events.length}</p>${event ? `<pre>${escapeHtml(JSON.stringify({ action: event.action, challenge: event.challenge, removed: event.removed, game_over: event.game_over }, null, 2))}</pre>` : "<p>Initial position</p>"}<div class="controls"><button id="replay-back">Back to matches</button><button id="replay-prev" ${step === 0 ? "disabled" : ""}>Previous</button><button id="replay-next" ${step >= history.events.length ? "disabled" : ""}>Next</button></div><button id="delete-match" class="danger">Delete this match</button></aside></section>`;
+    app.querySelector("#replay-back").addEventListener("click", () => { replayMatchId = null; render(); });
+    app.querySelector("#replay-prev").addEventListener("click", () => { replayStep -= 1; render(); });
+    app.querySelector("#replay-next").addEventListener("click", () => { replayStep += 1; render(); });
+    app.querySelector("#delete-match").addEventListener("click", () => {
+      try {
+        writeMatchLibrary(library.matches.filter((entry) => entry.id !== selectedMatch.id));
+        replayMatchId = null;
+        game.set_notice("Deleted the saved match from this browser.");
+        render();
+      } catch (problem) { notice.textContent = `Could not delete saved match: ${problem.message ?? String(problem)}`; }
+    });
+    return;
+  }
+  const rows = library.matches.map((entry, index) => `<li><strong>${escapeHtml(outcomeLabel(entry.history.final_view.state.Finished))}</strong><p>${escapeHtml(new Date(entry.completed_at).toLocaleString())} · ${escapeHtml(entry.viewer)}'s view</p><button data-open-match="${index}">Replay</button><button data-delete-match="${index}" class="danger">Delete</button></li>`).join("");
+  app.innerHTML = `<section class="setup"><h2>Completed matches</h2><p>Saved histories are local to this browser and visible to people who can access this browser profile.</p>${error ? `<p role="alert">Could not read saved matches: ${escapeHtml(error)}</p><button id="clear-match-library">Clear unreadable match data</button>` : ""}${library.invalidCount ? `<p role="alert">Skipped ${library.invalidCount} unsupported or corrupt saved match record(s). Other matches remain available.</p>` : ""}${rows ? `<ul class="match-list">${rows}</ul>` : "<p>No completed matches saved in this browser.</p>"}<button id="back-to-setup">${returnToFinished ? "Back to completed match" : "Back to setup"}</button></section>`;
+  app.querySelector("#back-to-setup").addEventListener("click", () => { showingMatchLibrary = false; render(); });
+  app.querySelector("#clear-match-library")?.addEventListener("click", () => {
+    try { window.localStorage.removeItem(matchesStorageKey); render(); }
+    catch (problem) { notice.textContent = `Could not clear saved matches: ${problem.message ?? String(problem)}`; }
+  });
+  app.querySelectorAll("[data-open-match]").forEach((button) => button.addEventListener("click", () => {
+    replayMatchId = library.matches[Number(button.dataset.openMatch)].id;
+    replayStep = 0;
+    render();
+  }));
+  app.querySelectorAll("[data-delete-match]").forEach((button) => button.addEventListener("click", () => {
+    try {
+      const index = Number(button.dataset.deleteMatch);
+      const remaining = library.matches.filter((_, itemIndex) => itemIndex !== index);
+      writeMatchLibrary(remaining);
+      render();
+    } catch (problem) { notice.textContent = `Could not delete saved match: ${problem.message ?? String(problem)}`; }
+  }));
+}
 function render() {
   const current = state();
   if (current.phase !== "deploy") selectedDeployment = null;
   if (current.phase !== "playing") selected = null;
   notice.textContent = current.notice;
   app.setAttribute("aria-busy", "false");
+  if (showingMatchLibrary) { renderMatchLibrary(); return; }
   if (current.phase === "setup") {
-    app.innerHTML = `<section class="setup"><h2>Set up a match</h2><p>Choose local hot-seat play or create/join a server-hosted room.</p><div class="controls"><label>First move<select id="first-player"><option>White</option><option>Black</option></select></label><button class="primary" id="start">Local hot-seat</button></div><hr/><h3>Network match</h3><div class="controls"><label>Server URL<input id="server-url" type="url" value="${escapeHtml(new URLSearchParams(window.location.search).get("server") ?? window.location.origin)}"/></label><button id="create-room">Create room</button></div><div class="controls"><label>Room code<input id="room-code" value="${escapeHtml(roomCode)}"/></label><button id="join-room">Join room</button></div></section>`;
+    app.innerHTML = `<section class="setup"><h2>Set up a match</h2><p>Choose local hot-seat play or create/join a server-hosted room.</p><div class="controls"><label>First move<select id="first-player"><option>White</option><option>Black</option></select></label><button class="primary" id="start">Local hot-seat</button></div><hr/><h3>Network match</h3><div class="controls"><label>Server URL<input id="server-url" type="url" value="${escapeHtml(new URLSearchParams(window.location.search).get("server") ?? window.location.origin)}"/></label><button id="create-room">Create room</button></div><div class="controls"><label>Room code<input id="room-code" value="${escapeHtml(roomCode)}"/></label><button id="join-room">Join room</button></div><hr/><button id="show-match-library">Completed matches</button></section>`;
     const requestedFirst = new URLSearchParams(window.location.search).get("first_player");
     if (requestedFirst?.toLowerCase() === "black") app.querySelector("#first-player").value = "Black";
     app.querySelector("#start").addEventListener("click", () => { game.start(app.querySelector("#first-player").value); render(); });
     app.querySelector("#create-room").addEventListener("click", () => connectNetwork(app.querySelector("#server-url").value, app.querySelector("#first-player").value, ""));
     app.querySelector("#join-room").addEventListener("click", () => connectNetwork(app.querySelector("#server-url").value, app.querySelector("#first-player").value, app.querySelector("#room-code").value));
+    app.querySelector("#show-match-library").addEventListener("click", () => { showingMatchLibrary = true; render(); });
   } else if (current.phase === "handoff") {
     app.innerHTML = `<section class="handoff"><h2>Pass the device to ${current.player}</h2><p>The board and ranks are covered until the next player is ready.</p><button class="primary" id="ready">Ready — reveal my view</button></section>`;
     app.querySelector("#ready").addEventListener("click", () => { game.ready(); render(); });
@@ -283,7 +387,17 @@ function render() {
     if (current.phase === "finished") {
       const result = view.state.Finished;
       const canRevealPieces = !Object.prototype.hasOwnProperty.call(result, "Resigned");
-      app.innerHTML = `<section class="handoff"><h2>Game over</h2><p>${escapeHtml(JSON.stringify(result))}</p>${canRevealPieces ? '<button class="primary" id="reveal">Reveal surviving pieces</button>' : ""}</section>`;
+      let historyNotice = "";
+      if (current.network) {
+        try {
+          saveCompletedHistory();
+          historyNotice = "Your redacted match history was saved in this browser.";
+        } catch (problem) {
+          historyNotice = `The match ended, but its history could not be saved: ${problem.message ?? String(problem)}`;
+        }
+      }
+      app.innerHTML = `<section class="handoff"><h2>Game over</h2><p>${escapeHtml(JSON.stringify(result))}</p><p>${escapeHtml(historyNotice)}</p><button id="finished-history">Open completed matches</button>${canRevealPieces ? '<button class="primary" id="reveal">Reveal surviving pieces</button>' : ""}</section>`;
+      app.querySelector("#finished-history").addEventListener("click", () => { showingMatchLibrary = true; render(); });
       app.querySelector("#reveal")?.addEventListener("click", () => {
         app.innerHTML = `<pre class="side-panel">${escapeHtml(JSON.stringify(view.pieces, null, 2))}</pre>`;
       });

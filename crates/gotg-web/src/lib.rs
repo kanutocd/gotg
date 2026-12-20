@@ -20,8 +20,8 @@ use gotg_client::{
     ClientStatus, DeploymentError, HotSeatSetup, SavedFormation,
 };
 use gotg_protocol::{
-    ChallengeResult, ClientCommand, CreateRoomRequest, Player, Position, ViewGameState,
-    PROTOCOL_VERSION, ROSTER,
+    ChallengeResult, ClientCommand, CreateRoomRequest, MaskedPiece, Player, Position,
+    PublicGameHistory, ViewGameState, PROTOCOL_VERSION, PUBLIC_GAME_HISTORY_VERSION, ROSTER,
 };
 use wasm_bindgen::prelude::*;
 
@@ -409,6 +409,85 @@ impl WebGame {
             .and_then(ClientSession::completed_history)
             .and_then(|history| serde_json::to_string(history).ok())
     }
+
+    /// Validates untrusted locally stored public history and returns its
+    /// canonical JSON representation for the browser replay screen.
+    pub fn validate_completed_history_json(&self, history_json: &str) -> Result<String, JsValue> {
+        const MAX_HISTORY_JSON_BYTES: usize = 4 * 1024 * 1024;
+        if history_json.len() > MAX_HISTORY_JSON_BYTES {
+            return Err(JsValue::from_str("Saved match history is too large."));
+        }
+        let history: PublicGameHistory = serde_json::from_str(history_json)
+            .map_err(|error| JsValue::from_str(&format!("Invalid saved match history: {error}")))?;
+        validate_public_history(&history).map_err(|error| JsValue::from_str(&error))?;
+        serde_json::to_string(&history)
+            .map_err(|error| JsValue::from_str(&format!("Could not encode match history: {error}")))
+    }
+}
+
+fn validate_public_history(history: &PublicGameHistory) -> Result<(), String> {
+    use std::collections::BTreeSet;
+
+    if history.version != PUBLIC_GAME_HISTORY_VERSION {
+        return Err(format!(
+            "unsupported public history version {}",
+            history.version
+        ));
+    }
+    if history.initial_view.viewer != history.viewer || history.final_view.viewer != history.viewer
+    {
+        return Err("saved history contains a view for another player".into());
+    }
+    if !matches!(history.final_view.state, ViewGameState::Finished(_)) {
+        return Err("saved history does not end in a finished match".into());
+    }
+    if !matches!(history.initial_view.state, ViewGameState::InProgress { .. })
+        || history.events.is_empty()
+        || history
+            .events
+            .last()
+            .is_none_or(|event| event.game_over.is_none())
+    {
+        return Err("saved history has no valid terminal action".into());
+    }
+    if history.events.iter().any(|event| {
+        event.view.viewer != history.viewer
+            || event.game_over.is_some() != matches!(event.view.state, ViewGameState::Finished(_))
+    }) {
+        return Err("saved history contains an inconsistent event view".into());
+    }
+    if history.events[..history.events.len().saturating_sub(1)]
+        .iter()
+        .any(|event| event.game_over.is_some())
+    {
+        return Err("saved history contains events after the match ended".into());
+    }
+    let expected_final = history
+        .events
+        .last()
+        .map(|event| &event.view)
+        .unwrap_or(&history.initial_view);
+    if expected_final != &history.final_view {
+        return Err("saved history final view does not match its last event".into());
+    }
+
+    for view in std::iter::once(&history.initial_view)
+        .chain(history.events.iter().map(|event| &event.view))
+        .chain(std::iter::once(&history.final_view))
+    {
+        let mut ids = BTreeSet::new();
+        let mut positions = BTreeSet::new();
+        for piece in &view.pieces {
+            if !ids.insert(piece.id) || !positions.insert(piece.position) {
+                return Err("saved history contains duplicate piece IDs or squares".into());
+            }
+            match (piece.owner == history.viewer, &piece.piece) {
+                (true, MaskedPiece::Visible { .. }) | (false, MaskedPiece::Hidden { .. }) => {}
+                _ => return Err("saved history violates player-rank privacy".into()),
+            }
+        }
+    }
+    Ok(())
 }
 
 impl WebGame {
@@ -837,5 +916,34 @@ mod tests {
                 assert!(matches!(piece.piece, MaskedPiece::Hidden { .. }));
             }
         }
+    }
+
+    #[test]
+    fn stored_public_history_validation_rejects_unsupported_and_inconsistent_records() {
+        let history = completed_history(Player::White);
+        assert_eq!(validate_public_history(&history), Ok(()));
+
+        let mut unsupported = history.clone();
+        unsupported.version += 1;
+        assert!(validate_public_history(&unsupported).is_err());
+
+        let mut wrong_viewer = history.clone();
+        wrong_viewer.events[0].view.viewer = Player::Black;
+        assert!(validate_public_history(&wrong_viewer).is_err());
+
+        let mut revealed_opponent = history.clone();
+        let opponent = revealed_opponent
+            .initial_view
+            .pieces
+            .iter_mut()
+            .find(|piece| piece.owner == Player::Black)
+            .expect("opponent piece exists");
+        opponent.piece = MaskedPiece::Visible(ROSTER[0]);
+        assert!(validate_public_history(&revealed_opponent).is_err());
+
+        let mut mismatched_final = history;
+        mismatched_final.final_view.state =
+            ViewGameState::Finished(gotg_core::GameOverReason::Draw);
+        assert!(validate_public_history(&mismatched_final).is_err());
     }
 }

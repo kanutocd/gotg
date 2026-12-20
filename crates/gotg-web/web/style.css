@@ -349,6 +349,44 @@ button:disabled {
   color: #f0cf7c !important;
 }
 
+.match-list {
+  display: grid;
+  gap: 12px;
+  padding: 0;
+  list-style: none;
+}
+
+.match-list li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  border: 1px solid #76684f;
+  background: #332e27;
+  padding: 14px;
+}
+
+.match-list li strong {
+  color: #f3e2ba;
+}
+
+.match-list li p {
+  flex: 1 1 220px;
+  margin: 0;
+  color: #d6c8aa;
+}
+
+pre {
+  overflow: auto;
+  max-width: 100%;
+  color: #e9dec6;
+}
+
+button.danger {
+  border-color: #9b5647;
+  color: #ffd4c9;
+}
+
 footer {
   display: flex;
   justify-content: space-between;
