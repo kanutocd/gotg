@@ -507,6 +507,11 @@ impl PracticePolicy {
         candidates.shuffle(&mut rng);
         candidates.truncate(self.budget.limit());
 
+        let challenge_evidence = if self.level == IntelligenceLevel::Strong {
+            challenge_evidence(player, public_history, self.budget)
+        } else {
+            0
+        };
         let best_score = candidates
             .iter()
             .map(|(from, to, occupancy, rank)| {
@@ -517,7 +522,7 @@ impl PracticePolicy {
                     *occupancy,
                     *rank,
                     self.level,
-                    public_history,
+                    challenge_evidence,
                 )
             })
             .max()
@@ -532,7 +537,7 @@ impl PracticePolicy {
                     *occupancy,
                     *rank,
                     self.level,
-                    public_history,
+                    challenge_evidence,
                 ) == best_score
             })
             .collect();
@@ -688,7 +693,7 @@ fn score_move(
     occupancy: LegalMoveOccupancy,
     rank: Piece,
     level: IntelligenceLevel,
-    history: &[PublicObservation],
+    challenge_evidence: i32,
 ) -> i32 {
     // Practice move score: forward progress plus small challenge and Flag
     // progress bonuses. Hidden defender ranks are never available here.
@@ -713,27 +718,36 @@ fn score_move(
         };
     }
     if level == IntelligenceLevel::Strong && occupancy == LegalMoveOccupancy::Opponent {
-        // Use only the public side-relative challenge result. No rank inference is
-        // retained or required; past outcomes adjust appetite for another challenge.
-        let evidence: i32 = history
-            .iter()
-            .filter_map(|observation| {
-                let GameAction::Move { player: actor, .. } = observation.action else {
-                    return None;
-                };
-                if actor != player {
-                    return None;
-                }
-                match observation.challenge? {
-                    ChallengeResult::AttackerWins => Some(1),
-                    ChallengeResult::DefenderWins => Some(-1),
-                    ChallengeResult::BothEliminated => Some(0),
-                }
-            })
-            .sum();
-        score += evidence.clamp(-3, 3);
+        // Evidence is a bounded summary of public outcomes for this player.
+        score += challenge_evidence;
     }
     score
+}
+
+fn challenge_evidence(
+    player: Player,
+    history: &[PublicObservation],
+    budget: CandidateBudget,
+) -> i32 {
+    history
+        .iter()
+        .rev()
+        .take(budget.limit())
+        .filter_map(|observation| {
+            let GameAction::Move { player: actor, .. } = observation.action else {
+                return None;
+            };
+            if actor != player {
+                return None;
+            }
+            match observation.challenge? {
+                ChallengeResult::AttackerWins => Some(1),
+                ChallengeResult::DefenderWins => Some(-1),
+                ChallengeResult::BothEliminated => Some(0),
+            }
+        })
+        .sum::<i32>()
+        .clamp(-3, 3)
 }
 
 fn mix_seed(seed: u64, value: u64) -> u64 {
@@ -886,7 +900,7 @@ mod tests {
                 LegalMoveOccupancy::Empty,
                 Piece::Private,
                 IntelligenceLevel::Practice,
-                &[],
+                0,
             ) > score_move(
                 Player::White,
                 Position { row: 1, col: 4 },
@@ -894,7 +908,7 @@ mod tests {
                 LegalMoveOccupancy::Empty,
                 Piece::Private,
                 IntelligenceLevel::Practice,
-                &[],
+                0,
             )
         );
     }
@@ -928,7 +942,7 @@ mod tests {
             LegalMoveOccupancy::Empty,
             Piece::Flag,
             IntelligenceLevel::Practice,
-            &[],
+            0,
         );
         let standard = score_move(
             Player::White,
@@ -937,7 +951,7 @@ mod tests {
             LegalMoveOccupancy::Empty,
             Piece::Flag,
             IntelligenceLevel::Standard,
-            &[],
+            0,
         );
         assert!(
             standard < practice,
@@ -960,7 +974,7 @@ mod tests {
             LegalMoveOccupancy::Opponent,
             Piece::Private,
             IntelligenceLevel::Strong,
-            &[],
+            0,
         );
         let history_adjusted = score_move(
             Player::White,
@@ -969,9 +983,17 @@ mod tests {
             LegalMoveOccupancy::Opponent,
             Piece::Private,
             IntelligenceLevel::Strong,
-            &history,
+            challenge_evidence(Player::White, &history, CandidateBudget::default()),
         );
         assert_eq!(history_adjusted, neutral - 1);
+
+        let mut over_budget = vec![history[0].clone(); 3];
+        over_budget[2].challenge = Some(ChallengeResult::AttackerWins);
+        let small_budget = CandidateBudget::new(1).expect("valid budget");
+        assert_eq!(
+            challenge_evidence(Player::White, &over_budget, small_budget),
+            1
+        );
     }
 
     #[test]
@@ -1012,7 +1034,7 @@ mod tests {
     #[test]
     fn autoplay_steps_are_reproducible_and_spectator_frames_have_no_ranks() {
         let make_demo = || {
-            AutoplayMatch::new(
+            AutoplayMatch::new_with_levels(
                 full_setup(false)
                     .iter()
                     .filter(|piece| piece.owner == Player::White)
@@ -1026,6 +1048,7 @@ mod tests {
                 101,
                 202,
                 CandidateBudget::default(),
+                [IntelligenceLevel::Standard, IntelligenceLevel::Strong],
             )
             .expect("valid demo setup")
         };

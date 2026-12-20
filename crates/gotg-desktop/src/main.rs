@@ -814,7 +814,7 @@ impl eframe::App for GameApp {
                                                 "Strong",
                                             );
                                         });
-                                    ui.label("Candidate search budget");
+                                    ui.label("Candidate / recent history budget");
                                     egui::ComboBox::from_id_salt("smart-budget")
                                         .selected_text(match self.smart_budget {
                                             1 => "Quick",

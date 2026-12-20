@@ -12,7 +12,9 @@ must not be given a complete `BoardState` or private archive.
 `PracticePolicy::with_level`: `Practice`, `Standard`, and `Strong`. Every
 preset uses the same `CandidateBudget` cap and the same permitted information:
 the player's `PlayerView`, that player's own deployment input, and public
-challenge observations. The policies are reproducible from an explicit seed.
+challenge observations. The budget caps generated candidates and Strong scans
+at most that many recent observations. The policies are reproducible from an
+explicit seed.
 
 - `Practice` favors back-row/corner Flag placement and a nearby Private; moves
   favor forward progress and give a small challenge bonus.

@@ -6,11 +6,11 @@ This file records released behavior and meaningful changes prepared for the next
 ### Added
 
 - Added the `gotg-intelligence` proposal and local-runner crate in implementation-plan Phases 1 and 2: reproducible deployments, player-safe move proposals, human-versus-intelligence practice, and rank-free agent autoplay demos.
-- Added `Practice`, `Standard`, and `Strong` policy presets in Phase 3. Standard adds formation coverage and rank-aware movement; Strong adds broader formation scoring and public challenge-outcome adjustments. All presets use a finite candidate budget and player-safe inputs.
+- Added `Practice`, `Standard`, and `Strong` policy presets in Phase 3. Standard adds formation coverage and rank-aware movement; Strong adds broader formation scoring and public challenge-outcome adjustments. All presets use finite candidate and recent-history budgets with player-safe inputs.
 
 ### Implementation status
 
-- Phase 3 policy API and desktop tier selection are implemented. The multi-seed calibration procedure is still in progress; this entry does not claim the full feature plan is complete.
+- Phase 3 policy API, desktop tier selection, and a repeatable calibration procedure are implemented. Broader seeded runs and human playtesting remain; this entry does not claim the full feature plan is complete.
 - Phase 2 desktop UI behavior has automated checks; manual visual review remains pending because no computer-use app surface was available.
 
 ## `0.2.0`

@@ -1,6 +1,6 @@
 # GotG Engine Intelligence Implementation Plan
 
-> **IN PROGRESS — PHASE 1 COMPLETE; PHASE 2 IMPLEMENTED, MANUAL UI REVIEW PENDING; TARGET: TBD (post-v0.2.0 candidate)**
+> **IN PROGRESS — PHASES 1–3 IMPLEMENTED; PHASE 2 MANUAL UI REVIEW PENDING; TARGET: TBD (post-v0.2.0 candidate)**
 >
 > This plan describes proposed work. It is not evidence that an intelligence agent exists or a release commitment. Agent policies remain outside `gotg-core`.
 
@@ -14,9 +14,9 @@ The initial policies should be reproducible and have configurable, bounded decis
 
 - `gotg-core` owns setup validation, `PlayerView` redaction, legal-move guidance, and authoritative action validation. `BoardState::to_player_view` gives a player their own ranks and masks opposing ranks. `GameRecorder` applies accepted actions and records them.
 - `gotg-client` provides deployment helpers, hot-seat and network `ClientSession` behavior, and command dispatch. It does not contain an opponent policy or a local agent match runner.
-- `gotg-intelligence` provides a seeded, finite-budget Practice policy plus local human-versus-agent and agent-versus-agent runners. It generates validated deployment previews from player-owned manual placements and proposes moves from player-specific views. `gotg-desktop` now integrates practice setup and gameplay plus autoplay controls; the new visual flows have not yet received manual UI review in this environment.
+- `gotg-intelligence` provides seeded, finite-budget Practice, Standard, and Strong policy presets plus local human-versus-agent and agent-versus-agent runners. It generates validated deployment previews from player-owned manual placements and proposes moves from player-specific views. `gotg-desktop` integrates tier selection, practice setup and gameplay, smart deployment previews, and autoplay controls; the new visual flows have not yet received manual UI review in this environment.
 - `gotg-protocol` provides versioned multiplayer messages. The agent feature does not require a protocol change for local play.
-- `gotg-tui`, `gotg-desktop`, and `gotg-web` are independent presentation clients. No client currently integrates an intelligence policy.
+- `gotg-tui`, `gotg-desktop`, and `gotg-web` are independent presentation clients. Desktop is the initial client integrating the intelligence policy.
 - Existing crate and privacy boundaries are documented in [the architecture](architecture.md). This baseline was checked against the current workspace source when preparing this proposal.
 
 ## Scope
@@ -55,7 +55,7 @@ The initial policies should be reproducible and have configurable, bounded decis
 
 `gotg-intelligence` owns policy and optional local agent-vs-agent orchestration. The move policy consumes a compact decision input containing the agent's `PlayerView`, its side, and public information made available since the prior decision. The deployment policy consumes the player's roster, home zone, and any manual placements to preserve. It returns a candidate formation with enough provenance for the caller to distinguish generated pieces from manual placements until acceptance. A policy instance may keep private memory derived solely from its allowed inputs; the caller controls its lifetime and resets it between matches.
 
-The rules provide no canonical winning move, formation, or difficulty scale. `gotg-intelligence` is the source of truth for its own documented policy, which should be treated as a heuristic and calibrated through tests and play, not as a game rule. The first move policy should be a small heuristic with a reproducible seed and bounded candidate scoring. It should start from core-provided legal destinations and prefer legal progress and selected public-safe objectives, while allowing deliberately imperfect choices for the Practice tier. The deployment policy should similarly produce valid but varied candidates, initially using documented goals such as protecting the Flag, avoiding needless clumping, and leaving useful routes. These goals are hypotheses to validate, not canonical advice. The UI presents a candidate for review; it does not finish setup until the player accepts. A reroll replaces generated placements while retaining manual placements. Standard and Strong can be added in later phases after fixtures and playtesting establish useful distinctions. Avoid an opaque numeric “strength” promise.
+The rules provide no canonical winning move, formation, or difficulty scale. `gotg-intelligence` is the source of truth for its documented policies, which are heuristics to calibrate through tests and play, not game rules. Practice favors forward progress and a simple Flag/Private deployment pattern. Standard adds Flag protection, Spy coverage, officer row coverage, and rank-aware movement. Strong weights formation coverage more heavily, spreads senior officers across files, and uses public challenge outcomes to adjust challenge appetite. These documented distinctions remain hypotheses, not canonical advice. The UI presents a candidate for review; it does not finish setup until the player accepts. A reroll replaces generated placements while retaining manual placements. Avoid an opaque numeric “strength” promise.
 
 Published advice located for this proposal is mixed in authority and empirical support. An [Ideal electronic-game manual](https://www.houseofgames.ca/Rules/Generals%20rules.pdf#page=2) gives high-level warnings about Flag placement and protecting against Spies; a [community strategy article](https://philggo.wixsite.com/home/strategy) describes flank deployment, probing, information tracking, and reserves. Neither establishes a canonical optimal policy or comparative win rates. Treat these as hypotheses for the initial heuristic set, check every recommendation against this project's classic rules, and document which hypotheses survive scripted scenarios and playtests. Exclude advice that depends on verbal table talk from automated policy unless translated into observable, in-game behavior.
 
@@ -85,12 +85,12 @@ The optional demo runner owns two policy instances and a `GameRecorder`, request
 - **Acceptance criteria:** Implemented, automated runner checks pass. Manual placement is retained across smart rerolls; candidates require explicit acceptance. Human actions and agent moves use the recorder. Demo frames carry positions, owners, and public transition results without rank fields. Desktop hot-seat and network pathways remain in their previous branches. Manual UI review is pending because the computer-use host returned no app surfaces/windows, so this phase is not yet marked complete.
 - **Verification:** `cargo check -p gotg-desktop`, `cargo test -p gotg-desktop`, `cargo test -p gotg-intelligence` (10 runner/policy tests), and `cargo clippy -p gotg-intelligence -p gotg-desktop --all-targets -- -D warnings` passed. The computer-use inventory reported no available apps and an unavailable browser host; a visual interaction review could not be performed.
 
-### Phase 3: Calibrated intelligence tiers
+### Phase 3: Calibrated intelligence tiers — Implemented; calibration evidence remains preliminary
 
-- **Changes:** Add Standard and Strong move and deployment tiers as independently testable policy configurations or implementations. Improve use of public challenge history for moves and formation structure for deployments while keeping compute bounded. Add fixtures and a playtest procedure to compare tiers without claiming fixed skill ratings.
+- **Changes:** Added Standard and Strong move and deployment presets beside Practice. All tiers share the finite candidate-budget cap and player-safe observation classes; Strong scans at most the configured budget of recent public observations. Standard adds Flag and formation protection goals plus rank-aware movement. Strong weights formation structure and also adjusts challenge appetite from public challenge outcomes. Desktop exposes level selection for smart deployments, human practice, and both autoplay sides. Added the seeded matchup example and the playtest procedure in [Engine Intelligence Calibration](engine-intelligence-calibration.md).
 - **Dependencies:** Phases 1 and 2; representative playtests and an agreed decision budget for supported clients.
-- **Acceptance criteria:** Each move and deployment tier has documented, observable policy differences and a finite work limit. Every tier receives the same class of allowed information. For fixed seeds and inputs, behavior remains reproducible. Tier selection changes policy only and does not alter rules or legality.
-- **Verification:** Unit tests for each tier's budget and information constraints, reproducibility tests, scripted-position policy checks, and playtests across multiple seeds. Report observed outcomes as calibration evidence, not a guaranteed rating.
+- **Acceptance criteria:** Implemented in code. Each move and deployment tier has documented policy differences and a finite work limit. Every tier receives the same class of allowed information. Fixed seeds and inputs are reproducible. Tier selection changes policy only and does not alter rules or legality.
+- **Verification:** Tier budget, reproducibility, masked-rank, and scripted score checks pass. `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace -j 1`, and `cargo check -p gotg-intelligence --target wasm32-unknown-unknown` passed. The calibration example completed with 20 seeds and both first-player orders (40 games per pairing), with no policy errors. Some games hit the 500-step presentation limit; the observed mixed results do not establish a tier ordering. See [the recorded calibration run](engine-intelligence-calibration.md). Broader runs and human playtests remain useful calibration work.
 
 ## Compatibility and rollout
 
@@ -127,7 +127,7 @@ Tests should construct states that differ only in hidden opponent ranks but yiel
 
 ## Status updates
 
-Phase 1 is implemented and verified. Phase 2 code and automated checks are in place; manual desktop UI review remains outstanding. Phase 3 remains proposed, so the overall feature is not complete. Update this status as later phases begin and finish. Update [the architecture](architecture.md) when delivered work changes a durable system boundary or decision.
+Phases 1 and 3 are implemented with automated checks. Phase 2 code and automated checks are in place; manual desktop UI review remains outstanding. Phase 3 has a repeatable calibration procedure and an initial 20-seed sweep, but the mixed results are not a strength rating. The overall plan remains in progress pending desktop visual review and broader playtesting. Update [the architecture](architecture.md) when delivered work changes a durable system boundary or decision.
 
 ## Related documents
 
