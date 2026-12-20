@@ -21,8 +21,8 @@ use gotg_client::{
 };
 use gotg_core::{GameAction, PieceId, PlacedPiece};
 use gotg_intelligence::{
-    CandidateBudget, DeploymentCandidate, IntelligenceLevel, ManualPlacement, PracticeMatch,
-    PracticePolicy,
+    AutoplayMatch, CandidateBudget, CandidatePlacement, DeploymentCandidate, IntelligenceLevel,
+    ManualPlacement, PracticeMatch, PracticePolicy,
 };
 use gotg_protocol::{
     ChallengeResult, ClientCommand, CreateRoomRequest, DeploymentPiece, MaskedPiece, Player,
@@ -37,9 +37,12 @@ enum Screen {
     Deploy(Player),
     Handoff(Player, bool),
     Playing,
+    Demo,
     Finished,
     Waiting,
 }
+
+const DEMO_STEP_LIMIT: usize = 500;
 
 #[wasm_bindgen]
 /// JavaScript-facing controller for local and server-hosted games.
@@ -56,6 +59,11 @@ pub struct WebGame {
     last_deployment_player: Option<Player>,
     practice_settings: Option<PracticeSettings>,
     practice: Option<PracticeMatch>,
+    autoplay: Option<AutoplayMatch>,
+    autoplay_levels: Option<[IntelligenceLevel; 2]>,
+    autoplay_budget: Option<CandidateBudget>,
+    autoplay_steps: usize,
+    autoplay_step_limit_reached: bool,
     smart_candidate: Option<DeploymentCandidate>,
     smart_ordinal: u64,
 }
@@ -82,6 +90,11 @@ impl WebGame {
             last_deployment_player: None,
             practice_settings: None,
             practice: None,
+            autoplay: None,
+            autoplay_levels: None,
+            autoplay_budget: None,
+            autoplay_steps: 0,
+            autoplay_step_limit_reached: false,
             smart_candidate: None,
             smart_ordinal: 0,
         }
@@ -114,6 +127,7 @@ impl WebGame {
         self.last_deployment_player = None;
         self.practice_settings = None;
         self.practice = None;
+        self.reset_autoplay();
         self.smart_candidate = None;
         self.smart_ordinal = 0;
         self.setup.first_player = if first_player.eq_ignore_ascii_case("black") {
@@ -152,6 +166,7 @@ impl WebGame {
         self.outgoing = None;
         self.last_deployment_player = None;
         self.practice = None;
+        self.reset_autoplay();
         self.smart_candidate = None;
         self.smart_ordinal = 0;
         self.practice_settings = Some(PracticeSettings {
@@ -178,11 +193,122 @@ impl WebGame {
         self.last_deployment_player = None;
         self.practice_settings = None;
         self.practice = None;
+        self.reset_autoplay();
         self.smart_candidate = None;
         self.smart_ordinal = 0;
         self.session = Some(ClientSession::network(player));
         self.screen = Screen::Deploy(player);
         self.notice = format!("Connected as {player:?}. Deploy privately.");
+    }
+
+    /// Starts a reproducible local two-agent demo.
+    ///
+    /// The White and Black policies have separate selectable levels. The
+    /// returned controller state exposes ranks only in `demo_display` while
+    /// this explicitly local demo is active.
+    pub fn start_autoplay(
+        &mut self,
+        first_player: &str,
+        white_level: &str,
+        black_level: &str,
+        budget: usize,
+    ) {
+        let (Some(white_level), Some(black_level), Some(budget)) = (
+            parse_level(white_level),
+            parse_level(black_level),
+            CandidateBudget::new(budget),
+        ) else {
+            self.notice = "Choose valid intelligence levels and a finite decision budget.".into();
+            return;
+        };
+        let white = match PracticePolicy::with_level(0xD3A0, budget, white_level)
+            .deployment_candidate(Player::White, &[], 0)
+        {
+            Ok(candidate) => candidate,
+            Err(error) => {
+                self.notice = format!("Could not generate White's demo formation: {error}");
+                return;
+            }
+        };
+        let black = match PracticePolicy::with_level(0xD3A1, budget, black_level)
+            .deployment_candidate(Player::Black, &[], 0)
+        {
+            Ok(candidate) => candidate,
+            Err(error) => {
+                self.notice = format!("Could not generate Black's demo formation: {error}");
+                return;
+            }
+        };
+        let first = parse_player(first_player);
+        match AutoplayMatch::new_with_levels(
+            placed_pieces(Player::White, candidate_deployment(white.placements)),
+            placed_pieces(Player::Black, candidate_deployment(black.placements)),
+            first,
+            0xD3A0,
+            0xD3A1,
+            budget,
+            [white_level, black_level],
+        ) {
+            Ok(autoplay) => {
+                self.setup.deployments = [Vec::with_capacity(21), Vec::with_capacity(21)];
+                self.session = None;
+                self.network_mode = false;
+                self.outgoing = None;
+                self.last_deployment_player = None;
+                self.practice_settings = None;
+                self.practice = None;
+                self.smart_candidate = None;
+                self.smart_ordinal = 0;
+                self.autoplay = Some(autoplay);
+                self.autoplay_levels = Some([white_level, black_level]);
+                self.autoplay_budget = Some(budget);
+                self.autoplay_steps = 0;
+                self.autoplay_step_limit_reached = false;
+                self.screen = Screen::Demo;
+                self.notice = "Two-agent demo ready. Step once or start autoplay.".into();
+            }
+            Err(error) => self.notice = format!("Could not start two-agent demo: {error}"),
+        }
+    }
+
+    /// Advances one accepted agent turn, stopping at the presentation cap.
+    pub fn autoplay_step(&mut self) {
+        if self.screen != Screen::Demo {
+            self.notice = "The two-agent demo is not active.".into();
+            return;
+        }
+        if self.autoplay_steps >= DEMO_STEP_LIMIT {
+            self.autoplay_step_limit_reached = true;
+            self.notice = format!(
+                "Demo paused at {DEMO_STEP_LIMIT} steps. This presentation limit is not a game result."
+            );
+            return;
+        }
+        let Some(autoplay) = self.autoplay.as_mut() else {
+            self.notice = "The two-agent demo is not active.".into();
+            return;
+        };
+        match autoplay.step() {
+            Ok(_) => {
+                self.autoplay_steps += 1;
+                if matches!(
+                    autoplay.demo_display_frame().state,
+                    ViewGameState::Finished(_)
+                ) {
+                    self.notice = "Demo finished.".into();
+                } else {
+                    self.notice = format!("Demo step {} complete.", self.autoplay_steps);
+                }
+            }
+            Err(error) => self.notice = format!("Demo stopped: {error}"),
+        }
+    }
+
+    /// Stops the local demo and returns to setup.
+    pub fn stop_autoplay(&mut self) {
+        self.reset_autoplay();
+        self.screen = Screen::Setup;
+        self.notice = "Two-agent demo stopped.".into();
     }
 
     /// Processes one serialized server event in network mode.
@@ -520,6 +646,7 @@ impl WebGame {
             Screen::Deploy(player) => ("deploy", player_name(player), false),
             Screen::Handoff(player, setup) => ("handoff", player_name(player), setup),
             Screen::Playing => ("playing", "", false),
+            Screen::Demo => ("demo", "", false),
             Screen::Finished => ("finished", "", false),
             Screen::Waiting => ("waiting", "", false),
         };
@@ -575,15 +702,37 @@ impl WebGame {
             .smart_candidate
             .as_ref()
             .map(|candidate| candidate.ordinal);
+        let demo_display = self.demo_display_json();
+        let levels = self.autoplay_levels.map(|levels| {
+            format!(
+                "[{},{}]",
+                json_string(level_name(levels[0])),
+                json_string(level_name(levels[1]))
+            )
+        });
+        let autoplay_budget = self.autoplay_budget.map(|budget| budget.limit());
+        let demo_finished = self.autoplay.as_ref().is_some_and(|autoplay| {
+            matches!(
+                autoplay.demo_display_frame().state,
+                ViewGameState::Finished(_)
+            )
+        });
         format!(
-            "{{\"phase\":{},\"player\":{},\"setup_handoff\":{},\"placed\":{},\"next_piece\":{},\"deployment\":{},\"notice\":{},\"view\":{},\"network\":{},\"practice\":{},\"intelligence_level\":{},\"intelligence_budget\":{},\"deployment_preview\":{},\"candidate_ordinal\":{}}}",
+            "{{\"phase\":{},\"player\":{},\"setup_handoff\":{},\"placed\":{},\"next_piece\":{},\"deployment\":{},\"notice\":{},\"view\":{},\"network\":{},\"practice\":{},\"intelligence_level\":{},\"intelligence_budget\":{},\"deployment_preview\":{},\"candidate_ordinal\":{},\"demo_display\":{},\"autoplay_levels\":{},\"autoplay_budget\":{},\"autoplay_steps\":{},\"autoplay_step_limit\":{},\"autoplay_step_limit_reached\":{},\"demo_finished\":{}}}",
             json_string(phase), json_string(player), setup_handoff, placed,
             next_piece.map(|piece| json_string(&piece)).unwrap_or_else(|| "null".into()),
             deployment, json_string(&self.notice), view, self.network_mode, practice,
             level.map(json_string).unwrap_or_else(|| "null".into()),
             budget.map(|value| value.to_string()).unwrap_or_else(|| "null".into()),
             preview,
-            ordinal.map(|value| value.to_string()).unwrap_or_else(|| "null".into())
+            ordinal.map(|value| value.to_string()).unwrap_or_else(|| "null".into()),
+            demo_display,
+            levels.unwrap_or_else(|| "null".into()),
+            autoplay_budget.map(|value| value.to_string()).unwrap_or_else(|| "null".into()),
+            self.autoplay_steps,
+            DEMO_STEP_LIMIT,
+            self.autoplay_step_limit_reached,
+            demo_finished
         )
     }
 
@@ -678,6 +827,43 @@ fn validate_public_history(history: &PublicGameHistory) -> Result<(), String> {
 }
 
 impl WebGame {
+    fn reset_autoplay(&mut self) {
+        self.autoplay = None;
+        self.autoplay_levels = None;
+        self.autoplay_budget = None;
+        self.autoplay_steps = 0;
+        self.autoplay_step_limit_reached = false;
+    }
+
+    fn demo_display_json(&self) -> String {
+        if self.screen != Screen::Demo {
+            return "null".into();
+        }
+        let Some(autoplay) = &self.autoplay else {
+            return "null".into();
+        };
+        let frame = autoplay.demo_display_frame();
+        let pieces: Vec<_> = frame
+            .pieces
+            .iter()
+            .map(|piece| {
+                serde_json::json!({
+                    "id": piece.id,
+                    "owner": piece.owner,
+                    "rank": piece.rank,
+                    "position": piece.position,
+                })
+            })
+            .collect();
+        serde_json::json!({
+            "version": frame.version,
+            "state": frame.state,
+            "pieces": pieces,
+            "last_transition": frame.last_transition,
+        })
+        .to_string()
+    }
+
     fn submit_deployment(&mut self, player: Player) {
         self.last_deployment_player = Some(player);
         if self.network_mode {
@@ -881,6 +1067,16 @@ impl WebGame {
     }
 }
 
+fn candidate_deployment(placements: Vec<CandidatePlacement>) -> Vec<DeploymentPiece> {
+    placements
+        .into_iter()
+        .map(|placement| DeploymentPiece {
+            piece: placement.piece,
+            position: placement.position,
+        })
+        .collect()
+}
+
 impl Default for WebGame {
     fn default() -> Self {
         Self::new()
@@ -906,6 +1102,14 @@ fn parse_level(value: &str) -> Option<IntelligenceLevel> {
         Some(IntelligenceLevel::Strong)
     } else {
         None
+    }
+}
+
+fn level_name(level: IntelligenceLevel) -> &'static str {
+    match level {
+        IntelligenceLevel::Practice => "practice",
+        IntelligenceLevel::Standard => "standard",
+        IntelligenceLevel::Strong => "strong",
     }
 }
 fn placed_pieces(player: Player, deployment: Vec<DeploymentPiece>) -> Vec<PlacedPiece> {
@@ -1131,6 +1335,86 @@ mod tests {
             .iter()
             .filter(|piece| piece["owner"] == "White")
             .all(|piece| piece["piece"]["visibility"] == "hidden"));
+    }
+
+    #[test]
+    fn browser_autoplay_is_reproducible_and_uses_a_separate_full_rank_display_payload() {
+        let mut first = WebGame::new();
+        let mut second = WebGame::new();
+        first.start_autoplay("black", "standard", "strong", 32);
+        second.start_autoplay("black", "standard", "strong", 32);
+
+        let initial: serde_json::Value =
+            serde_json::from_str(&first.state_json()).expect("valid demo state");
+        let second_initial: serde_json::Value =
+            serde_json::from_str(&second.state_json()).expect("valid second demo state");
+        assert_eq!(initial, second_initial);
+        assert_eq!(initial["phase"], "demo");
+        assert_eq!(initial["network"], false);
+        assert_eq!(initial["view"], serde_json::Value::Null);
+        assert_eq!(
+            initial["autoplay_levels"],
+            serde_json::json!(["standard", "strong"])
+        );
+        assert_eq!(initial["autoplay_budget"], 32);
+        assert_eq!(
+            initial["demo_display"]["pieces"].as_array().map(Vec::len),
+            Some(42)
+        );
+        assert!(initial["demo_display"]["pieces"]
+            .as_array()
+            .expect("demo display pieces")
+            .iter()
+            .any(|piece| piece["owner"] == "White" && piece["rank"] == "Flag"));
+        assert!(initial["demo_display"]["pieces"]
+            .as_array()
+            .expect("demo display pieces")
+            .iter()
+            .any(|piece| piece["owner"] == "Black" && piece["rank"] == "Flag"));
+        assert!(initial["demo_display"]["state"].get("InProgress").is_some());
+
+        first.autoplay_step();
+        second.autoplay_step();
+        assert_eq!(first.state_json(), second.state_json());
+        let after_step: serde_json::Value =
+            serde_json::from_str(&first.state_json()).expect("valid stepped demo state");
+        assert_eq!(after_step["autoplay_steps"], 1);
+        assert!(after_step["demo_display"]["last_transition"].is_object());
+        assert!(first.take_outgoing().is_empty());
+        assert!(second.take_outgoing().is_empty());
+
+        first.start_network("white");
+        let network: serde_json::Value =
+            serde_json::from_str(&first.state_json()).expect("valid network state");
+        assert_eq!(network["demo_display"], serde_json::Value::Null);
+        assert!(first.autoplay.is_none());
+    }
+
+    #[test]
+    fn browser_autoplay_step_cap_is_not_a_game_result_and_stop_returns_to_setup() {
+        let mut game = WebGame::new();
+        game.start_autoplay("white", "practice", "practice", 1);
+        game.autoplay_steps = DEMO_STEP_LIMIT;
+        let before = game.demo_display_json();
+        game.autoplay_step();
+
+        let capped: serde_json::Value =
+            serde_json::from_str(&game.state_json()).expect("valid capped demo state");
+        assert_eq!(capped["autoplay_steps"], DEMO_STEP_LIMIT);
+        assert_eq!(capped["autoplay_step_limit_reached"], true);
+        assert!(capped["demo_display"]["state"].get("InProgress").is_some());
+        assert_eq!(capped["demo_display"]["state"].get("Finished"), None);
+        assert_eq!(game.demo_display_json(), before);
+        assert!(capped["notice"].as_str().is_some_and(|notice| {
+            notice.contains("presentation limit") && notice.contains("not a game result")
+        }));
+
+        game.stop_autoplay();
+        let stopped: serde_json::Value =
+            serde_json::from_str(&game.state_json()).expect("valid setup state after stop");
+        assert_eq!(game.screen, Screen::Setup);
+        assert_eq!(stopped["demo_display"], serde_json::Value::Null);
+        assert!(game.take_outgoing().is_empty());
     }
 
     #[test]
