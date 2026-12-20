@@ -18,7 +18,8 @@
 
 use gotg_core::{
     validate_deployment, BoardState, ChallengeResult, GameAction, GameError, GameState, Piece,
-    PieceId, PlacedPiece, Player, PlayerView, Position, ViewGameState, ROSTER,
+    PieceId, PlacedPiece, Player, PlayerView, Position, PublicGameHistory, ViewGameState,
+    PUBLIC_GAME_HISTORY_VERSION, ROSTER,
 };
 use gotg_protocol::{
     ClientCommand, ClientMessage, DeploymentPiece, ServerEvent, ServerMessage, PROTOCOL_VERSION,
@@ -657,6 +658,12 @@ pub enum ClientError {
     /// The server message uses an unsupported protocol version.
     #[error("unsupported protocol version {0}")]
     UnsupportedVersion(u16),
+    /// The completed history uses an unsupported projection version.
+    #[error("unsupported public game history version {0}")]
+    UnsupportedHistoryVersion(u16),
+    /// The server marked a history complete without a terminal final view.
+    #[error("completed game history has no terminal final view")]
+    InvalidCompletedHistory,
     /// The core rules rejected the requested action.
     #[error("game rule rejected the action: {0}")]
     Game(#[from] GameError),
@@ -676,6 +683,7 @@ pub struct ClientSession {
     view: Option<PlayerView>,
     status: ClientStatus,
     last_challenge: Option<(ChallengeResult, Vec<PieceId>)>,
+    completed_history: Option<PublicGameHistory>,
     last_error: Option<String>,
 }
 
@@ -707,6 +715,7 @@ impl ClientSession {
             kind: SessionKind::HotSeat { board },
             status: ClientStatus::InProgress,
             last_challenge: None,
+            completed_history: None,
             last_error: None,
         })
     }
@@ -718,6 +727,7 @@ impl ClientSession {
             view: None,
             status: ClientStatus::Connecting,
             last_challenge: None,
+            completed_history: None,
             last_error: None,
         }
     }
@@ -748,6 +758,11 @@ impl ClientSession {
     /// Returns the latest challenge result and IDs of removed pieces.
     pub fn last_challenge(&self) -> Option<&(ChallengeResult, Vec<PieceId>)> {
         self.last_challenge.as_ref()
+    }
+
+    /// Returns the redacted completed-match history addressed to this player.
+    pub fn completed_history(&self) -> Option<&PublicGameHistory> {
+        self.completed_history.as_ref()
     }
 
     /// Returns the most recently received server error, if any.
@@ -833,6 +848,27 @@ impl ClientSession {
             ServerEvent::ChallengeResolved { result, removed } => {
                 self.last_challenge = Some((result, removed));
             }
+            ServerEvent::CompletedHistory { history } => {
+                if history.version != PUBLIC_GAME_HISTORY_VERSION {
+                    return Err(ClientError::UnsupportedHistoryVersion(history.version));
+                }
+                if history.viewer != *player
+                    || history.initial_view.viewer != *player
+                    || history.final_view.viewer != *player
+                    || history
+                        .events
+                        .iter()
+                        .any(|event| event.view.viewer != *player)
+                {
+                    return Err(ClientError::WrongViewer);
+                }
+                if !matches!(history.final_view.state, ViewGameState::Finished(_)) {
+                    return Err(ClientError::InvalidCompletedHistory);
+                }
+                self.view = Some(history.final_view.clone());
+                self.completed_history = Some(history);
+                self.status = ClientStatus::Finished;
+            }
             ServerEvent::Error { message } => {
                 self.last_error = Some(message);
                 self.status = ClientStatus::Failed;
@@ -899,7 +935,34 @@ fn local_actor(state: &GameState) -> Option<Player> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gotg_core::{Position, ROSTER as ARMY};
+    use gotg_core::{GameRecorder, Position, ROSTER as ARMY};
+
+    fn completed_history(viewer: Player) -> PublicGameHistory {
+        let placements = [Player::White, Player::Black]
+            .into_iter()
+            .flat_map(|owner| {
+                deployment(owner)
+                    .into_iter()
+                    .enumerate()
+                    .map(move |(index, item)| PlacedPiece {
+                        id: PieceId((index + usize::from(owner == Player::Black) * 21) as u32),
+                        owner,
+                        piece: item.piece,
+                        position: item.position,
+                    })
+            })
+            .collect();
+        let mut recorder = GameRecorder::new(placements, Player::White).expect("valid setup");
+        recorder
+            .apply_action(GameAction::Resign {
+                player: viewer.opponent(),
+            })
+            .expect("resignation finishes the game");
+        recorder
+            .record()
+            .public_history(viewer)
+            .expect("valid public history")
+    }
 
     #[test]
     fn startup_modes_parse_and_reject_unknown_values() {
@@ -1299,7 +1362,7 @@ mod tests {
             .expect("off-turn player may resign");
         assert_eq!(
             outcome.outgoing.as_ref().map(|message| message.version),
-            Some(2)
+            Some(PROTOCOL_VERSION)
         );
         assert_eq!(
             outcome.outgoing.map(|message| message.command),
@@ -1350,5 +1413,54 @@ mod tests {
             view: board.to_player_view(Player::White),
         });
         assert_eq!(session.receive(wrong), Err(ClientError::WrongViewer));
+    }
+
+    #[test]
+    fn network_session_accepts_only_its_valid_completed_history() {
+        let history = completed_history(Player::Black);
+        let mut session = ClientSession::network(Player::Black);
+        session
+            .receive(ServerMessage::new(ServerEvent::CompletedHistory {
+                history: history.clone(),
+            }))
+            .expect("receive matching completed history");
+        assert_eq!(session.status(), ClientStatus::Finished);
+        assert_eq!(session.completed_history(), Some(&history));
+        assert_eq!(session.view(), Some(&history.final_view));
+
+        let mut wrong_viewer = ClientSession::network(Player::Black);
+        assert_eq!(
+            wrong_viewer.receive(ServerMessage::new(ServerEvent::CompletedHistory {
+                history: completed_history(Player::White),
+            })),
+            Err(ClientError::WrongViewer)
+        );
+
+        let mut unsupported = history.clone();
+        unsupported.version += 1;
+        assert_eq!(
+            ClientSession::network(Player::Black).receive(ServerMessage::new(
+                ServerEvent::CompletedHistory {
+                    history: unsupported,
+                },
+            )),
+            Err(ClientError::UnsupportedHistoryVersion(
+                PUBLIC_GAME_HISTORY_VERSION + 1
+            ))
+        );
+
+        let mut incomplete = history;
+        incomplete.final_view.state = ViewGameState::InProgress {
+            turn: Player::White,
+            pending_draw: None,
+        };
+        assert_eq!(
+            ClientSession::network(Player::Black).receive(ServerMessage::new(
+                ServerEvent::CompletedHistory {
+                    history: incomplete
+                },
+            )),
+            Err(ClientError::InvalidCompletedHistory)
+        );
     }
 }

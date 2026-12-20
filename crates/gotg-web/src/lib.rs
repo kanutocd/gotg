@@ -399,6 +399,16 @@ impl WebGame {
             deployment, json_string(&self.notice), view, self.network_mode
         )
     }
+
+    /// Returns the received redacted match history as JSON, if the network
+    /// match completed and the server supplied its player-specific history.
+    /// The browser host may persist this value locally.
+    pub fn completed_history_json(&self) -> Option<String> {
+        self.session
+            .as_ref()
+            .and_then(ClientSession::completed_history)
+            .and_then(|history| serde_json::to_string(history).ok())
+    }
 }
 
 impl WebGame {
@@ -516,7 +526,44 @@ fn json_string(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gotg_core::{GameAction, GameRecorder, PlacedPiece};
     use gotg_protocol::MaskedPiece;
+
+    fn completed_history(viewer: Player) -> gotg_core::PublicGameHistory {
+        let placements = [Player::White, Player::Black]
+            .into_iter()
+            .flat_map(|owner| {
+                ROSTER
+                    .iter()
+                    .enumerate()
+                    .map(move |(piece_index, piece)| PlacedPiece {
+                        id: gotg_core::PieceId(
+                            (piece_index + usize::from(owner == Player::Black) * 21) as u32,
+                        ),
+                        owner,
+                        piece: *piece,
+                        position: Position {
+                            row: if owner == Player::White {
+                                (piece_index / 7) as u8
+                            } else {
+                                5 + (piece_index / 7) as u8
+                            },
+                            col: (piece_index % 7) as u8,
+                        },
+                    })
+            })
+            .collect();
+        let mut recorder = GameRecorder::new(placements, Player::White).expect("valid setup");
+        recorder
+            .apply_action(GameAction::Resign {
+                player: viewer.opponent(),
+            })
+            .expect("resignation finishes the game");
+        recorder
+            .record()
+            .public_history(viewer)
+            .expect("valid public history")
+    }
 
     #[test]
     fn room_creation_request_uses_current_protocol_version() {
@@ -740,7 +787,7 @@ mod tests {
     }
 
     #[test]
-    fn network_resignation_emits_protocol_v2_command() {
+    fn network_resignation_emits_protocol_v3_command() {
         let mut game = WebGame::new();
         game.start_network("black");
         let view = gotg_protocol::PlayerView {
@@ -758,8 +805,37 @@ mod tests {
 
         game.resign();
         let outgoing = gotg_protocol::ClientMessage::decode(&game.take_outgoing())
-            .expect("protocol v2 resignation command");
+            .expect("protocol v3 resignation command");
         assert_eq!(outgoing.version, gotg_protocol::PROTOCOL_VERSION);
         assert_eq!(outgoing.command, ClientCommand::Resign);
+    }
+
+    #[test]
+    fn web_controller_exposes_only_its_received_completed_history() {
+        let history = completed_history(Player::White);
+        let message =
+            gotg_protocol::ServerMessage::new(gotg_protocol::ServerEvent::CompletedHistory {
+                history: history.clone(),
+            });
+        let mut game = WebGame::new();
+        game.start_network("White");
+        game.receive_server(&serde_json::to_string(&message).expect("serialize history event"));
+
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&game.state_json())
+                .expect("controller state JSON")["phase"],
+            "finished"
+        );
+        let json = game
+            .completed_history_json()
+            .expect("received completed history");
+        let exposed: gotg_core::PublicGameHistory =
+            serde_json::from_str(&json).expect("decode exposed history");
+        assert_eq!(exposed, history);
+        for piece in exposed.initial_view.pieces {
+            if piece.owner == Player::Black {
+                assert!(matches!(piece.piece, MaskedPiece::Hidden { .. }));
+            }
+        }
     }
 }

@@ -1771,6 +1771,7 @@ name = "gotg-web"
 version = "0.1.3"
 dependencies = [
  "gotg-client",
+ "gotg-core",
  "gotg-protocol",
  "serde_json",
  "wasm-bindgen",
