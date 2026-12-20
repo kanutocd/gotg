@@ -257,6 +257,7 @@ fn event_name(event: &ServerEvent) -> &'static str {
         ServerEvent::WaitingForOpponent => "waiting_for_opponent",
         ServerEvent::View { .. } => "player_view",
         ServerEvent::ChallengeResolved { .. } => "challenge_resolved",
+        ServerEvent::CompletedHistory { .. } => "completed_history",
         ServerEvent::Error { .. } => "error",
     }
 }

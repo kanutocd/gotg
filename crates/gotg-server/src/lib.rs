@@ -1,5 +1,6 @@
 use gotg_core::{
     validate_deployment, GameAction, GameError, GameRecorder, PieceId, PlacedPiece, Player,
+    ReplayError,
 };
 use gotg_protocol::{
     ClientCommand, ClientMessage, CreateRoomRequest, DeploymentPiece, RoomCredentials, ServerEvent,
@@ -28,6 +29,8 @@ pub enum RoomError {
     Random,
     #[error("unsupported protocol version")]
     UnsupportedVersion,
+    #[error("could not derive completed public history: {0}")]
+    History(ReplayError),
 }
 
 #[derive(Default)]
@@ -281,6 +284,7 @@ impl RoomManager {
                     Err(error) => return Ok(error_for(player, error.to_string())),
                 };
                 let board = recorder.board();
+                let completed = transition.game_over.is_some();
                 let mut messages = [Some(Vec::new()), Some(Vec::new())];
                 for recipient in [Player::White, Player::Black] {
                     let events = messages[index(recipient)]
@@ -295,6 +299,13 @@ impl RoomManager {
                     events.push(ServerEvent::View {
                         view: board.to_player_view(recipient),
                     });
+                    if completed {
+                        let history = recorder
+                            .record()
+                            .public_history(recipient)
+                            .map_err(RoomError::History)?;
+                        events.push(ServerEvent::CompletedHistory { history });
+                    }
                 }
                 Ok(messages)
             }
@@ -671,6 +682,111 @@ mod tests {
                             .all(|piece| matches!(piece.piece, gotg_core::MaskedPiece::Hidden { .. }))
             ));
         }
+
+        for (receiver, viewer) in [
+            (&mut white_events, Player::White),
+            (&mut black_events, Player::Black),
+        ] {
+            let history = match receiver.try_recv().expect("completed history") {
+                ServerEvent::CompletedHistory { history } => history,
+                event => panic!("expected completed history, got {event:?}"),
+            };
+            assert_eq!(history.viewer, viewer);
+            assert_eq!(history.events.len(), 1);
+            assert!(matches!(
+                history.events[0].game_over,
+                Some(gotg_core::GameOverReason::Resigned {
+                    player: Player::Black
+                })
+            ));
+            for view in std::iter::once(&history.initial_view)
+                .chain(history.events.iter().map(|event| &event.view))
+                .chain(std::iter::once(&history.final_view))
+            {
+                assert_eq!(view.viewer, viewer);
+                assert!(view
+                    .pieces
+                    .iter()
+                    .filter(|piece| piece.owner != viewer)
+                    .all(|piece| matches!(piece.piece, gotg_core::MaskedPiece::Hidden { .. })));
+            }
+        }
+    }
+
+    #[test]
+    fn completion_delivers_only_the_connected_players_matching_history() {
+        let mut manager = RoomManager::default();
+        let white = manager
+            .create(CreateRoomRequest {
+                version: PROTOCOL_VERSION,
+                first_player: Player::White,
+            })
+            .expect("create room");
+        let black = manager.join(&white.room_code).expect("join room");
+        let (white_sender, mut white_events) = channel(64);
+        let (black_sender, mut black_events) = channel(64);
+        let (_, white_generation, _) = manager
+            .connect(&white.room_code, &white.reconnect_token, white_sender)
+            .expect("connect white");
+        let (_, black_generation, _) = manager
+            .connect(&black.room_code, &black.reconnect_token, black_sender)
+            .expect("connect black");
+
+        for (player, generation) in [
+            (Player::White, white_generation),
+            (Player::Black, black_generation),
+        ] {
+            let events = manager
+                .submit(
+                    &white.room_code,
+                    player,
+                    generation,
+                    message(ClientCommand::Deploy {
+                        pieces: deployment(player),
+                    }),
+                )
+                .expect("deploy army");
+            manager.send_events(&white.room_code, events);
+        }
+        let _ = white_events.try_recv().expect("white waits for opponent");
+        let _ = black_events.try_recv().expect("black can deploy");
+        let _ = white_events.try_recv().expect("white initial view");
+        let _ = black_events.try_recv().expect("black initial view");
+
+        manager.disconnect(&white.room_code, Player::White, white_generation);
+        let events = manager
+            .submit(
+                &white.room_code,
+                Player::Black,
+                black_generation,
+                message(ClientCommand::Resign),
+            )
+            .expect("disconnected opponent does not block resignation");
+        assert!(matches!(
+            manager.rooms[&white.room_code]
+                .recorder
+                .as_ref()
+                .expect("recorder remains available")
+                .board()
+                .state(),
+            gotg_core::GameState::Finished(gotg_core::GameOverReason::Resigned {
+                player: Player::Black
+            })
+        ));
+        manager.send_events(&white.room_code, events);
+
+        assert!(matches!(
+            black_events.try_recv().expect("black terminal view"),
+            ServerEvent::View { view }
+                if view.viewer == Player::Black
+                    && matches!(view.state, gotg_protocol::ViewGameState::Finished(_))
+        ));
+        let history = match black_events.try_recv().expect("black public history") {
+            ServerEvent::CompletedHistory { history } => history,
+            event => panic!("expected completed history, got {event:?}"),
+        };
+        assert_eq!(history.viewer, Player::Black);
+        assert!(white_events.try_recv().is_err());
     }
 
     #[test]
