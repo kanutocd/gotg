@@ -298,6 +298,9 @@ fn complete_candidate<R: Rng + ?Sized>(
 }
 
 fn score_deployment(player: Player, placements: &[CandidatePlacement]) -> i32 {
+    // Practice formation score: back-row Flag, corner concealment, then a
+    // nearby Private. Keep this simple and reviewable; it is not a claim of
+    // canonical or proven optimal play.
     let back_row = if player == Player::White { 0 } else { 7 };
     let Some(flag) = placements
         .iter()
@@ -330,6 +333,8 @@ fn score_move(
     occupancy: LegalMoveOccupancy,
     rank: Piece,
 ) -> i32 {
+    // Practice move score: forward progress plus small challenge and Flag
+    // progress bonuses. Hidden defender ranks are never available here.
     let forward = if player == Player::White {
         to.row as i32 - from.row as i32
     } else {
@@ -393,6 +398,22 @@ mod tests {
     }
 
     #[test]
+    fn deployment_candidate_respects_each_players_home_zone() {
+        let policy = PracticePolicy::new(0x51A1, CandidateBudget::default());
+        for player in [Player::White, Player::Black] {
+            let candidate = policy
+                .deployment_candidate(player, &[], 0)
+                .expect("valid candidate for each player");
+            let placements: Vec<_> = candidate
+                .placements
+                .iter()
+                .map(|placement| (placement.piece, placement.position))
+                .collect();
+            validate_deployment(player, &placements).expect("candidate is in the home zone");
+        }
+    }
+
+    #[test]
     fn deployment_reroll_preserves_manual_placements_and_replaces_generated_ones() {
         let policy = PracticePolicy::new(0x51A1, CandidateBudget::default());
         let manual = [ManualPlacement {
@@ -446,6 +467,46 @@ mod tests {
         assert_eq!(CandidateBudget::new(0), None);
         assert_eq!(CandidateBudget::new(MAX_CANDIDATE_LIMIT + 1), None);
         assert_eq!(CandidateBudget::new(1).map(CandidateBudget::limit), Some(1));
+    }
+
+    #[test]
+    fn practice_scores_match_documented_deployment_and_move_goals() {
+        let safe_flag = [
+            CandidatePlacement {
+                piece: Piece::Flag,
+                position: Position { row: 0, col: 0 },
+                source: PlacementSource::Generated,
+            },
+            CandidatePlacement {
+                piece: Piece::Private,
+                position: Position { row: 0, col: 1 },
+                source: PlacementSource::Generated,
+            },
+        ];
+        let exposed_flag = [CandidatePlacement {
+            piece: Piece::Flag,
+            position: Position { row: 1, col: 4 },
+            source: PlacementSource::Generated,
+        }];
+        assert!(
+            score_deployment(Player::White, &safe_flag)
+                > score_deployment(Player::White, &exposed_flag)
+        );
+        assert!(
+            score_move(
+                Player::White,
+                Position { row: 1, col: 4 },
+                Position { row: 2, col: 4 },
+                LegalMoveOccupancy::Empty,
+                Piece::Private,
+            ) > score_move(
+                Player::White,
+                Position { row: 1, col: 4 },
+                Position { row: 1, col: 3 },
+                LegalMoveOccupancy::Empty,
+                Piece::Private,
+            )
+        );
     }
 
     #[test]
