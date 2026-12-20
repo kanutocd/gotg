@@ -112,8 +112,8 @@ function icon(piece, owner) {
   const file = fileFor(piece, owner);
   return file ? `<img src="${assets}${file}" alt="${owner} ${shortNames[piece] ?? "piece"}" draggable="false" />` : `<span class="piece-label">${shortNames[piece] ?? "piece"}</span>`;
 }
-function boardMarkup(view, deployment, cursor = null) {
-  const pieces = view ? view.pieces.map((item) => ({ ...item, visible: item.piece.visibility === "visible" ? item.piece.piece : null })) : deployment.map((item) => ({ ...item, owner: "self", visible: item.piece }));
+function boardMarkup(view, deployment, cursor = null, deploymentOwner = "White") {
+  const pieces = view ? view.pieces.map((item) => ({ ...item, visible: item.piece.visibility === "visible" ? item.piece.piece : null })) : deployment.map((item) => ({ ...item, owner: deploymentOwner, visible: item.piece }));
   let html = `<table class="board" aria-label="Game board"><thead><tr><th></th>${Array.from({ length: 9 }, (_, col) => `<th scope="col">${String.fromCharCode(65 + col)}</th>`).join("")}</tr></thead><tbody>`;
   for (let row = 7; row >= 0; row--) {
     html += `<tr><th scope="row">${row}</th>`;
@@ -121,7 +121,7 @@ function boardMarkup(view, deployment, cursor = null) {
       const piece = pieces.find((item) => item.position.row === row && item.position.col === col);
       const highlighted = (cursor && cursor.row === row && cursor.col === col) || (view && selected && selected.row === row && selected.col === col);
       let content = "";
-      if (piece) content = piece.visible ? icon(piece.visible, piece.owner === "self" ? (view?.viewer ?? "White") : piece.owner) : `<span class="piece-label" aria-label="Hidden opposing piece">···</span>`;
+      if (piece) content = piece.visible ? icon(piece.visible, piece.owner) : `<span class="piece-label" aria-label="Hidden opposing piece">···</span>`;
       const label = piece ? (piece.visible ? `${piece.owner} ${shortNames[piece.visible] ?? piece.visible}` : "Hidden opposing piece") : `Empty square ${String.fromCharCode(65 + col)}${row}`;
       html += `<td><button class="square ${(row + col) % 2 ? "dark" : "light"}${highlighted ? " selected" : ""}" data-row="${row}" data-col="${col}" aria-pressed="${Boolean(highlighted)}" aria-label="${label}">${content}</button></td>`;
     }
@@ -192,10 +192,19 @@ function render() {
   app.setAttribute("aria-busy", "false");
   if (showingMatchLibrary) { renderMatchLibrary(); return; }
   if (current.phase === "setup") {
-    app.innerHTML = `<section class="setup"><h2>Set up a match</h2><p>Choose local hot-seat play or create/join a server-hosted room.</p><div class="controls"><label>First move<select id="first-player"><option>White</option><option>Black</option></select></label><button class="primary" id="start">Local hot-seat</button></div><hr/><h3>Network match</h3><div class="controls"><label>Server URL<input id="server-url" type="url" value="${escapeHtml(new URLSearchParams(window.location.search).get("server") ?? window.location.origin)}"/></label><button id="create-room">Create room</button></div><div class="controls"><label>Room code<input id="room-code" value="${escapeHtml(roomCode)}"/></label><button id="join-room">Join room</button></div><hr/><button id="show-match-library">Completed matches</button></section>`;
+    app.innerHTML = `<section class="setup"><h2>Set up a match</h2><p>Choose hot-seat play, local practice against intelligence, or a server-hosted room.</p><div class="controls"><label>First move<select id="first-player"><option>White</option><option>Black</option></select></label><button class="primary" id="start">Local hot-seat</button></div><hr/><h3>Practice against intelligence</h3><div class="controls"><label>Play as<select id="practice-side"><option>White</option><option>Black</option></select></label><label>Intelligence level<select id="practice-level"><option value="practice">Practice</option><option value="standard">Standard</option><option value="strong">Strong</option></select></label><label>Decision budget<select id="practice-budget"><option value="1">Quick (1)</option><option value="32" selected>Balanced (32)</option><option value="128">Thorough (128)</option></select></label><button class="primary" id="start-practice">Start practice</button></div><hr/><h3>Network match</h3><div class="controls"><label>Server URL<input id="server-url" type="url" value="${escapeHtml(new URLSearchParams(window.location.search).get("server") ?? window.location.origin)}"/></label><button id="create-room">Create room</button></div><div class="controls"><label>Room code<input id="room-code" value="${escapeHtml(roomCode)}"/></label><button id="join-room">Join room</button></div><hr/><button id="show-match-library">Completed matches</button></section>`;
     const requestedFirst = new URLSearchParams(window.location.search).get("first_player");
     if (requestedFirst?.toLowerCase() === "black") app.querySelector("#first-player").value = "Black";
     app.querySelector("#start").addEventListener("click", () => { game.start(app.querySelector("#first-player").value); render(); });
+    app.querySelector("#start-practice").addEventListener("click", () => {
+      game.start_practice(
+        app.querySelector("#practice-side").value,
+        app.querySelector("#first-player").value,
+        app.querySelector("#practice-level").value,
+        Number(app.querySelector("#practice-budget").value),
+      );
+      render();
+    });
     app.querySelector("#create-room").addEventListener("click", () => connectNetwork(app.querySelector("#server-url").value, app.querySelector("#first-player").value, ""));
     app.querySelector("#join-room").addEventListener("click", () => connectNetwork(app.querySelector("#server-url").value, app.querySelector("#first-player").value, app.querySelector("#room-code").value));
     app.querySelector("#show-match-library").addEventListener("click", () => { showingMatchLibrary = true; render(); });
@@ -210,23 +219,26 @@ function render() {
     } catch (error) {
       storageError = error.message ?? String(error);
     }
-    const complete = current.placed === 21;
+    const preview = current.deployment_preview;
+    const complete = current.placed === 21 && !preview;
     const savedOptions = formations.map((formation, index) => {
       const name = typeof formation?.name === "string" ? formation.name : `Invalid formation ${index + 1}`;
       return `<option value="${index}">${escapeHtml(name)}</option>`;
     }).join("");
     app.innerHTML = `<section class="match">
-      <div class="board-wrap">${boardMarkup(null, current.deployment, selectedDeployment)}</div>
+      <div class="board-wrap">${boardMarkup(null, current.deployment, selectedDeployment, current.player)}</div>
       <aside class="side-panel">
         <h2>${current.player} deployment</h2>
         <p>Your layout stays private. Saved formations stay in this browser.</p>
-        <img class="piece-preview" src="${assets}GotG-${pieceFiles[current.next_piece] ?? "001"}${current.player === "White" ? "W" : "B"}.svg" alt="Current piece" onerror="this.hidden=true" ${complete ? "hidden" : ""}/>
-        <p>Next: <strong>${current.next_piece ?? "Complete"}</strong></p>
-        <p>${current.placed} of 21 placed</p>
+        ${current.practice ? `<p>Against ${escapeHtml(current.intelligence_level)} intelligence · budget ${current.intelligence_budget}</p>` : ""}
+        ${preview ? `<p role="status">Smart deployment preview ${Number(current.candidate_ordinal) + 1}. Review before accepting.</p>` : ""}
+        <img class="piece-preview" src="${assets}GotG-${pieceFiles[current.next_piece] ?? "001"}${current.player === "White" ? "W" : "B"}.svg" alt="Current piece" onerror="this.hidden=true" ${complete || preview ? "hidden" : ""}/>
+        <p>${preview ? "Candidate ready for review" : `Next: <strong>${current.next_piece ?? "Complete"}</strong>`}</p>
+        <p>${preview ? "Candidate formation: 21 of 21 pieces" : `${current.placed} of 21 placed`}</p>
         ${current.network ? `<p>Room code: <strong>${escapeHtml(roomCode)}</strong></p>` : ""}
-        <button id="random-deploy" ${complete ? "disabled" : ""}>Randomize remaining pieces</button>
-        <p class="notice">${complete ? "Select a piece and an empty home square to adjust this formation." : "Click an empty square in your three home rows."}</p>
-        <section class="formation-controls">
+        ${preview ? `<div class="controls"><button class="primary" id="accept-smart">Accept deployment</button><button id="reroll-smart">Show another candidate</button><button id="discard-smart">Discard preview and keep editing</button></div>` : `<button id="random-deploy" ${complete ? "disabled" : ""}>Randomize remaining pieces</button>${current.practice ? `<button id="preview-smart" ${complete ? "disabled" : ""}>Preview smart deployment</button>` : ""}`}
+        <p class="notice">${preview ? "Review the candidate above before accepting." : complete ? "Select a piece and an empty home square to adjust this formation." : "Click an empty square in your three home rows."}</p>
+        <section class="formation-controls" ${preview ? "hidden" : ""}>
           <h3>Saved formations</h3>
           ${storageError ? `<p role="alert">Could not read saved formations: ${escapeHtml(storageError)}</p><button id="reset-formations">Clear unreadable saved data</button>` : ""}
           <div class="controls">
@@ -240,7 +252,7 @@ function render() {
             <button id="overwrite-formation" ${!complete || !formations.length || storageError ? "disabled" : ""}>Overwrite selected</button>
           </div>
         </section>
-        <button class="primary" id="continue-deployment" ${!complete ? "disabled" : ""}>Continue</button>
+        ${preview ? "" : `<button class="primary" id="continue-deployment" ${!complete ? "disabled" : ""}>Continue</button>`}
       </aside>
     </section>`;
     const selectedFormation = () => {
@@ -261,11 +273,28 @@ function render() {
         fail(error);
       }
     });
-    app.querySelector("#random-deploy").addEventListener("click", () => {
+    app.querySelector("#random-deploy")?.addEventListener("click", () => {
       game.random_deploy();
       render();
     });
+    app.querySelector("#preview-smart")?.addEventListener("click", () => {
+      game.preview_smart_deployment();
+      render();
+    });
+    app.querySelector("#accept-smart")?.addEventListener("click", () => {
+      game.accept_smart_deployment();
+      render();
+    });
+    app.querySelector("#reroll-smart")?.addEventListener("click", () => {
+      game.reroll_smart_deployment();
+      render();
+    });
+    app.querySelector("#discard-smart")?.addEventListener("click", () => {
+      game.discard_smart_deployment();
+      render();
+    });
     app.querySelectorAll(".square").forEach((button) => button.addEventListener("click", () => {
+      if (preview) return;
       const row = Number(button.dataset.row), col = Number(button.dataset.col);
       if (complete) {
         const piece = current.deployment.find((item) => item.position.row === row && item.position.col === col);
@@ -339,7 +368,7 @@ function render() {
         fail(error);
       }
     });
-    app.querySelector("#continue-deployment").addEventListener("click", () => {
+    app.querySelector("#continue-deployment")?.addEventListener("click", () => {
       game.continue_deployment();
       flushOutgoing();
       render();
@@ -369,7 +398,7 @@ function render() {
       return;
     }
     const status = view.state.InProgress;
-    app.innerHTML = `<section class="match"><div class="board-wrap">${boardMarkup(view, [])}</div><aside class="side-panel"><h2>Your view: ${view.viewer}</h2><p>${status ? `${status.turn} to move` : "Game over"}</p><div class="controls">${status?.pending_draw ? `<button id="accept">Accept draw</button><button id="decline">Decline draw</button>` : `<button id="draw">Offer draw</button>`}<button id="resign">Resign</button></div><p class="notice">${escapeHtml(current.notice)}</p><p>Click one of your pieces, then an adjacent square.</p>${view.state.Finished ? `<strong>Result: ${JSON.stringify(view.state.Finished)}</strong>` : ""}</aside></section>`;
+    app.innerHTML = `<section class="match"><div class="board-wrap">${boardMarkup(view, [])}</div><aside class="side-panel"><h2>${current.practice ? `Practice against ${escapeHtml(current.intelligence_level)} intelligence` : `Your view: ${view.viewer}`}</h2><p>${status ? `${status.turn} to move` : "Game over"}</p><div class="controls">${current.practice ? "" : status?.pending_draw ? `<button id="accept">Accept draw</button><button id="decline">Decline draw</button>` : `<button id="draw">Offer draw</button>`}<button id="resign">Resign</button></div><p class="notice">${escapeHtml(current.notice)}</p><p>Click one of your pieces, then an adjacent square.</p>${view.state.Finished ? `<strong>Result: ${JSON.stringify(view.state.Finished)}</strong>` : ""}</aside></section>`;
     const squares = [...app.querySelectorAll(".square")];
     const clearDrag = () => {
       squares.forEach((square) => square.classList.remove("drag-source", "drag-target", "drag-hover"));
