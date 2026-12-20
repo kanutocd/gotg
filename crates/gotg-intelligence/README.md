@@ -26,3 +26,9 @@ explicit seed.
 These profiles are transparent heuristics for calibration, not canonical
 strategy advice or a guarantee of strength. They only propose actions and
 placements; core validation and transitions remain authoritative.
+
+For local agent-versus-agent play, `AutoplayMatch::frame()` remains a
+rank-masked spectator frame. The desktop demo uses `demo_display_frame()` to
+show both armies' piece artwork and ranks. Keep this full-rank frame in the
+local display path; neither policy receives it, and it must not be sent to a
+network client.

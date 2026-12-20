@@ -5,7 +5,7 @@ This file records released behavior and meaningful changes prepared for the next
 ## Unreleased
 ### Added
 
-- Added the `gotg-intelligence` proposal and local-runner crate in implementation-plan Phases 1 and 2: reproducible deployments, player-safe move proposals, human-versus-intelligence practice, and rank-free agent autoplay demos.
+- Added the `gotg-intelligence` proposal and local-runner crate in implementation-plan Phases 1 and 2: reproducible deployments, player-safe move proposals, human-versus-intelligence practice, and local agent autoplay with both armies' ranks visible in the demo display.
 - Added `Practice`, `Standard`, and `Strong` policy presets in Phase 3. Standard adds formation coverage and rank-aware movement; Strong adds broader formation scoring and public challenge-outcome adjustments. All presets use finite candidate and recent-history budgets with player-safe inputs.
 
 ### Implementation status

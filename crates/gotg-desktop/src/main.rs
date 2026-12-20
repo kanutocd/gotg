@@ -7,8 +7,8 @@ use gotg_client::{
 };
 use gotg_core::{GameAction, PieceId, PlacedPiece};
 use gotg_intelligence::{
-    AutoplayMatch, CandidateBudget, DeploymentCandidate, IntelligenceLevel, ManualPlacement,
-    PracticeMatch, PracticePolicy, SpectatorFrame,
+    AutoplayMatch, CandidateBudget, DemoDisplayFrame, DeploymentCandidate, IntelligenceLevel,
+    ManualPlacement, PracticeMatch, PracticePolicy,
 };
 use gotg_protocol::{
     ChallengeResult, ClientCommand, MaskedPiece, Piece, Player, Position, ServerEvent,
@@ -892,7 +892,11 @@ impl eframe::App for GameApp {
                     }
                     Screen::Playing | Screen::Finished => {
                         if matches!(self.local_mode, LocalMode::Demo) {
-                            if let Some(frame) = self.autoplay.as_ref().map(AutoplayMatch::frame) {
+                            if let Some(frame) = self
+                                .autoplay
+                                .as_ref()
+                                .map(AutoplayMatch::demo_display_frame)
+                            {
                                 draw_autoplay_frame(self, ui, frame);
                             }
                         } else if let Some(view) = self
@@ -1039,18 +1043,18 @@ fn deployment_with_ids(
         .collect()
 }
 
-fn draw_autoplay_frame(app: &mut GameApp, ui: &mut egui::Ui, frame: SpectatorFrame) {
+fn draw_autoplay_frame(app: &mut GameApp, ui: &mut egui::Ui, frame: DemoDisplayFrame) {
     let pieces: Vec<_> = frame
         .pieces
         .iter()
-        .map(|piece| (piece.position, piece.owner, None))
+        .map(|piece| (piece.position, piece.owner, Some(piece.rank)))
         .collect();
     ui.horizontal_top(|ui| {
         let _ = app.board(ui, &pieces, None, None);
         ui.add_space(20.0);
         ui.vertical(|ui| {
             ui.heading("Intelligence demo");
-            ui.label("Spectator view: all ranks are hidden.");
+            ui.label("Local demo: both armies' ranks are visible.");
             if let ViewGameState::InProgress { turn, .. } = frame.state {
                 ui.label(format!("{turn:?} agent to move"));
             }

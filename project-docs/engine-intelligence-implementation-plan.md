@@ -35,7 +35,7 @@ The initial policies should be reproducible and have configurable, bounded decis
 - Changes to canonical game rules, challenge resolution, or `gotg-core` policy behavior.
 - Server-hosted AI opponents, network protocol changes, accounts, matchmaking, or remote agent execution.
 - A belief-state search or strength guarantee in the first policy delivery.
-- Full-rank spectator views during ordinary demos, or agent explanations based on private beliefs.
+- Full-rank spectator views in networked play, or agent explanations based on private beliefs. Local agent-versus-agent demos may reveal both armies to their local viewer.
 - Guided onboarding content or a canonical rules-reference system. The crate may be reused by future lessons, but reviewed explanations and lesson presentation belong outside the agent policy.
 - Requiring every reference client to support the feature.
 
@@ -82,7 +82,7 @@ The optional demo runner owns two policy instances and a `GameRecorder`, request
 
 - **Changes:** Selected `gotg-desktop`. Added reusable local match and autoplay runners to `gotg-intelligence`; added a human-side picker, smart deployment preview/accept/reroll with Quick/Balanced/Thorough finite search budgets, and human-versus-Practice play. Added two-agent autoplay with step, play, pause, stop, public challenge outcomes, and a 500-step UI presentation stop that does not claim a game result. Agent actions go through `GameRecorder`; policy inputs are side-specific views.
 - **Dependencies:** Phase 1. Resolved by keeping runners in `gotg-intelligence` because both local practice and autoplay need a shared core-validated orchestration boundary.
-- **Acceptance criteria:** Implemented, automated runner checks pass. Manual placement is retained across smart rerolls; candidates require explicit acceptance. Human actions and agent moves use the recorder. Demo frames carry positions, owners, and public transition results without rank fields. Desktop hot-seat and network pathways remain in their previous branches. Manual UI review is pending because the computer-use host returned no app surfaces/windows, so this phase is not yet marked complete.
+- **Acceptance criteria:** Implemented, automated runner checks pass. Manual placement is retained across smart rerolls; candidates require explicit acceptance. Human actions and agent moves use the recorder. Policy inputs and human/network views remain player-redacted. The local autoplay display shows both armies' ranks through a dedicated local-only display frame; that frame is not sent over the network. Desktop hot-seat and network pathways remain in their previous branches. Manual UI review is pending because the computer-use host returned no app surfaces/windows, so this phase is not yet marked complete.
 - **Verification:** `cargo check -p gotg-desktop`, `cargo test -p gotg-desktop`, `cargo test -p gotg-intelligence` (10 runner/policy tests), and `cargo clippy -p gotg-intelligence -p gotg-desktop --all-targets -- -D warnings` passed. The computer-use inventory reported no available apps and an unavailable browser host; a visual interaction review could not be performed.
 
 ### Phase 3: Calibrated intelligence tiers — Implemented; calibration evidence remains preliminary
@@ -98,9 +98,9 @@ Adding a Rust workspace crate does not change the JSON protocol or existing matc
 
 ## Privacy and security review
 
-The full board and private archives remain in the authoritative session/recorder. Policy calls take only one player's `PlayerView` plus public observations. Agent-versus-agent orchestration must create separate inputs for each policy and a spectator output that contains public positions/results while keeping ranks masked. A full-rank post-match analysis view, if desired, must be a distinct later feature with explicit local-only semantics.
+The full board and private archives remain in the authoritative session/recorder. Policy calls take only one player's `PlayerView` plus public observations. Agent-versus-agent orchestration creates separate redacted inputs for each policy. The local desktop autoplay display may receive both armies' ranks through the explicitly named `DemoDisplayFrame`; keep that type in the local presentation path and never send it to a network client. Human and network player views remain rank-masked.
 
-Tests should construct states that differ only in hidden opponent ranks but yield the same player view, then verify the policy has no differing input from which to infer those ranks. Review serialized or UI-facing demo frames to ensure they contain no full `BoardState`, opponent `Piece` values, private archive, or agent-private memory.
+Tests should construct states that differ only in hidden opponent ranks but yield the same player view, then verify the policy has no differing input from which to infer those ranks. Verify that the local display frame contains both sides' pieces and is only used by the desktop autoplay renderer; it must not be serialized into protocol messages or supplied to either policy.
 
 ## Risks and open decisions
 
@@ -121,7 +121,7 @@ Tests should construct states that differ only in hidden opponent ranks but yiel
 - Verify deterministic seeded behavior and finite decision budgets for every shipped tier.
 - Verify all proposed deployments/actions use core validation and transition paths.
 - Verify smart deployment previews require player acceptance, and rerolls preserve manual placements while remaining reproducible under a fixed seed.
-- Verify agent-vs-agent output and live UI do not disclose hidden ranks.
+- Verify both agent policies receive only their player views, while the local autoplay display shows both armies and the full-rank frame stays outside network/protocol paths.
 - Run `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` before marking the plan implemented.
 - If a browser client is selected, verify the Wasm build and browser integration separately.
 

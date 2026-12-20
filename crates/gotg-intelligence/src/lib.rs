@@ -160,6 +160,35 @@ pub struct SpectatorFrame {
     pub last_transition: Option<GameTransition>,
 }
 
+/// Piece data for the local agent-versus-agent demo display.
+///
+/// This type intentionally includes true ranks so a local viewer can see both
+/// armies. It must not be sent to a network client or used as a policy input.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DemoDisplayPiece {
+    /// Stable identity for rendering.
+    pub id: PieceId,
+    /// Owning side.
+    pub owner: Player,
+    /// True rank, exposed only to the local demo display.
+    pub rank: Piece,
+    /// Current board coordinate.
+    pub position: Position,
+}
+
+/// Full-rank frame specifically for displaying a local agent-versus-agent demo.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DemoDisplayFrame {
+    /// Version of this local display frame shape.
+    pub version: u16,
+    /// Game lifecycle and turn state.
+    pub state: ViewGameState,
+    /// Both armies, including ranks, for the local spectator display.
+    pub pieces: Vec<DemoDisplayPiece>,
+    /// Result of the most recent action.
+    pub last_transition: Option<GameTransition>,
+}
+
 /// Result of one accepted agent turn in a local autoplay demo.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DemoStep {
@@ -198,7 +227,7 @@ pub struct PracticeMatch {
     public_events: Vec<PublicObservation>,
 }
 
-/// Local two-agent demo. Public consumers receive only rank-free frames.
+/// Local two-agent demo with separate player-safe and display frame APIs.
 pub struct AutoplayMatch {
     recorder: GameRecorder,
     policies: [PracticePolicy; 2],
@@ -324,6 +353,14 @@ impl AutoplayMatch {
         spectator_frame(self.recorder.board(), self.last_transition.clone())
     }
 
+    /// Returns both armies with ranks for the local demo display only.
+    ///
+    /// Keep this frame inside the local presentation path. Policies continue
+    /// to receive only their own player-redacted view.
+    pub fn demo_display_frame(&self) -> DemoDisplayFrame {
+        demo_display_frame(self.recorder.board(), self.last_transition.clone())
+    }
+
     /// Applies one agent action and returns a rank-free frame.
     pub fn step(&mut self) -> Result<DemoStep, MatchError> {
         let actor = active_player(self.recorder.board().state()).ok_or(MatchError::Finished)?;
@@ -386,6 +423,27 @@ fn spectator_frame(
             .map(|piece| SpectatorPiece {
                 id: piece.id,
                 owner: piece.owner,
+                position: piece.position,
+            })
+            .collect(),
+        last_transition,
+    }
+}
+
+fn demo_display_frame(
+    board: &gotg_core::BoardState,
+    last_transition: Option<GameTransition>,
+) -> DemoDisplayFrame {
+    let spectator = spectator_frame(board, last_transition.clone());
+    DemoDisplayFrame {
+        version: spectator.version,
+        state: spectator.state,
+        pieces: board
+            .pieces()
+            .map(|piece| DemoDisplayPiece {
+                id: piece.id,
+                owner: piece.owner,
+                rank: piece.piece,
                 position: piece.position,
             })
             .collect(),
@@ -1032,7 +1090,7 @@ mod tests {
     }
 
     #[test]
-    fn autoplay_steps_are_reproducible_and_spectator_frames_have_no_ranks() {
+    fn autoplay_steps_are_reproducible_and_local_demo_frame_shows_both_armies() {
         let make_demo = || {
             AutoplayMatch::new_with_levels(
                 full_setup(false)
@@ -1055,6 +1113,33 @@ mod tests {
         let mut first = make_demo();
         let mut second = make_demo();
         assert_eq!(first.frame(), second.frame());
+        let display = first.demo_display_frame();
+        assert_eq!(display, second.demo_display_frame());
+        assert_eq!(display.pieces.len(), 42);
+        assert_eq!(
+            display
+                .pieces
+                .iter()
+                .filter(|piece| piece.owner == Player::White)
+                .count(),
+            21
+        );
+        assert_eq!(
+            display
+                .pieces
+                .iter()
+                .filter(|piece| piece.owner == Player::Black)
+                .count(),
+            21
+        );
+        assert!(display
+            .pieces
+            .iter()
+            .any(|piece| piece.owner == Player::White && piece.rank == Piece::Flag));
+        assert!(display
+            .pieces
+            .iter()
+            .any(|piece| piece.owner == Player::Black && piece.rank == Piece::Flag));
         for _ in 0..64 {
             match (first.step(), second.step()) {
                 (Ok(first_step), Ok(second_step)) => {
