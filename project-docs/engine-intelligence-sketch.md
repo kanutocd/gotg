@@ -1,4 +1,4 @@
-# GotG Engine Intelligence and Demo Play — Sketch
+# GotG Engine Intelligence, Demo Play, and Learning — Sketch
 
 > **SKETCH — PROPOSED — NO TARGET MILESTONE SET**
 >
@@ -51,6 +51,14 @@ flowchart LR
 Possible workspace boundary: a future `gotg-intelligence` crate depends on public core types and implements policy. It must receive a `PlayerView` plus public observations, never a complete `BoardState`, private archive, or the opponent's true ranks. Frontends such as `gotg-web` and `gotg-desktop` can use the crate independently. A UI-neutral match runner could coordinate two agents, but its location should be decided only if more than one client needs that behavior.
 
 The agent may need a private memory of its own public observations, such as challenge results and previously inferred rank constraints. That memory belongs to the agent policy and must be derived from events available to that player. It must not be seeded from the server's full recorder.
+
+## Relationship to onboarding and rules reference
+
+`gotg-intelligence` can be reused as the opponent in solo practice and in interactive lessons where a learner plays against an agent. It could also provide repeatable demo players at selected difficulty levels. A lesson may ask the agent to follow a scripted policy for a specific exercise, provided the resulting moves still go through the normal rules path.
+
+The intelligence crate should not own the canonical rank hierarchy, challenge matrix, or rules explanations. Those facts should agree with `gotg-core`; onboarding order, diagrams, examples, and presentation belong to the client. If multiple clients need a shared in-app rules reference, a future UI-neutral content or guide component could map authoritative core concepts to reviewed explanations. Add such a component only when shared content is needed.
+
+The features can compose without merging responsibilities: a guide explains a rule or starts a lesson, the lesson configures an agent or scripted opponent, and `gotg-core` validates play. Agent-generated explanations may describe a public-safe decision, but they should not replace reviewed rules content or expose hidden ranks.
 
 ## Possible first delivery sequence
 
