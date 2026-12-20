@@ -1,6 +1,6 @@
 # Engine Intelligence: Web and TUI Client Integration Plan
 
-> **IN PROGRESS — PHASE 1 WEB COMPLETE; TARGET: TBD (post-v0.2.0 candidate)**
+> **IN PROGRESS — PHASES 1 AND 2 WEB COMPLETE; TARGET: TBD (post-v0.2.0 candidate)**
 >
 > This is a follow-up client integration plan. It describes neither implemented behavior nor a release commitment.
 
@@ -66,12 +66,12 @@ After the web path is stable, `gotg-tui` composes the same policy and runner API
 - **Acceptance criteria:** Controller and browser UI paths are implemented for each policy level. Controller tests verify candidate validation and manual-placement preservation, accepted setup, legal human moves, agent replies, side selection, and redacted views. Browser UI contains preview/accept/reroll/discard controls. Existing hot-seat/network flows remain in their prior mode branches. The browser was rendered and visually reviewed at desktop (1440×1000) and narrow (390×844) viewports. A Chrome DevTools session exercised practice setup, manual placement, preview, reroll, discard, accept, match start, a legal human move, and the intelligence reply; the opponent remained rank-masked.
 - **Verification:** `cargo test -p gotg-web` (13 tests), `cargo clippy -p gotg-web --all-targets -- -D warnings`, and `cargo check -p gotg-web --target wasm32-unknown-unknown` passed. `sh crates/gotg-web/build.sh` generated both browser and npm bindings; the declarations include the new practice and candidate methods. `node --check crates/gotg-web/web/ui.js` and `node crates/gotg-web/web/match-library.test.mjs` passed. Chrome headless screenshots and live controller/UI interactions confirmed the desktop and narrow layouts and the local practice flow.
 
-### Phase 2: Browser agent autoplay demo
+### Phase 2: Browser agent autoplay demo — Complete
 
 - **Changes:** Add a browser-local two-agent demo with independently selectable levels, step/play/pause/stop controls, a clear presentation step cap, and a board renderer that shows both armies' piece artwork. Use a dedicated local display payload for ranks; keep it out of protocol calls and policy input.
 - **Dependencies:** Phase 1 controller and browser UI integration.
-- **Acceptance criteria:** The demo advances reproducibly, both sides' pieces and ranks render, pause/step/stop work, and a presentation cap is not reported as a game result. Neither policy receives the full-rank display frame. Existing network rendering remains redacted.
-- **Verification:** Deterministic autoplay/controller tests; inspect generated browser state and outgoing protocol payloads for rank leakage; exercise controls in browser at supported viewport sizes; build the Wasm package and run the browser test suite.
+- **Acceptance criteria:** The demo advances reproducibly, both sides' pieces and ranks render, pause/step/stop work, and a 500-step presentation cap is not reported as a game result. Neither policy receives the full-rank display frame. Existing network rendering remains redacted.
+- **Verification:** cargo test -p gotg-web (15 tests) covers deterministic autoplay state and stepping, independently selected levels, full-rank display scoped to demo state, empty local protocol output, network mode without demo data, and the nonterminal 500-step cap. cargo clippy -p gotg-web --all-targets -- -D warnings, cargo fmt --all -- --check, and sh crates/gotg-web/build.sh passed; node --check crates/gotg-web/web/ui.js and node crates/gotg-web/web/match-library.test.mjs passed. Chrome review at 1440×1000 and 390×844 confirmed both armies' ranks render without narrow viewport overflow. Live controls confirmed one-step advancement, continuous Play, Pause holding the step count, Step while paused, and Stop returning to setup.
 
 ### Phase 3: TUI intelligence flows
 
@@ -107,4 +107,4 @@ This plan requires no protocol or server release change. The web Wasm package ga
 
 ## Status updates
 
-Phase 1 is complete, including browser visual and interaction review. Phases 2 and 3 have not started. Update [the architecture](architecture.md) only when delivered work changes durable system boundaries or decisions.
+Phases 1 and 2 are complete, including browser visual and interaction review. Phase 3 has not started. Update [the architecture](architecture.md) only when delivered work changes durable system boundaries or decisions.

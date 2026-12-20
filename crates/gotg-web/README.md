@@ -46,6 +46,13 @@ JavaScript code owns WebSocket I/O:
 send strings returned by `take_outgoing` and deliver server events through
 `receive_server`. The server remains authoritative.
 
+The repository browser demo also offers **Watch two agents play**. Choose a
+separate policy level for White and Black, a finite decision budget, and which
+side moves first. Both armies' ranks are shown in this local demo; the agents
+still receive only their own player view and public observations. Use Play,
+Pause, Step, and Stop to control the demo. It stops after 500 turns as a
+presentation limit, without declaring a game result.
+
 `WebGame::resign` submits a resignation through the local session or network
 protocol. The embedding UI is responsible for asking the player to confirm
 before calling it; the repository demo shows this confirmation flow.
