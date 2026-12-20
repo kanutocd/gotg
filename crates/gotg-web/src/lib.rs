@@ -487,6 +487,9 @@ impl WebGame {
         ) else {
             return false;
         };
+        if let Some(practice) = &self.practice {
+            return is_legal_move_destination(&practice.human_view(), from, to);
+        }
         self.session
             .as_ref()
             .and_then(ClientSession::view)
@@ -1077,6 +1080,7 @@ mod tests {
                 .map(|target| (piece.position, target.position))
         });
         let (from, to) = action.expect("human has a legal move");
+        assert!(game.can_move_to(from.row, from.col, to.row, to.col));
         game.move_piece(from.row, from.col, to.row, to.col);
         assert_eq!(game.screen, Screen::Playing);
         let after_move: serde_json::Value =
