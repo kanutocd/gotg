@@ -29,15 +29,54 @@ step-limited games and policy errors; do not silently count either as a draw.
 
 ## Human playtest procedure
 
-1. Freeze a revision and use the same candidate budget for all tiers.
-2. Play each tier from both sides across several distinct seeds. Include both
-   accepted generated deployments and manually authored formations.
-3. Record tier, side, seed, result, number of turns, challenge count, and
-   whether the player noticed a repeated or clearly poor choice.
-4. Do not change several heuristic weights between comparison batches. Change
-   one documented behavior, rerun the seeded sweep, and repeat the human set.
-5. Keep the observations descriptive. A small sample cannot establish a
-   stable strength rating.
+The purpose is to notice choices and deployment behavior that an outcome count
+does not explain. This is descriptive feedback, not a strength ranking.
+
+### Run a fixed-revision client batch
+
+1. Record the source revision with `git rev-parse HEAD`. Do not change policy
+   code during this batch.
+2. Launch the desktop client with `cargo run -p gotg-desktop`.
+3. Keep the same candidate budget for every game. Use Balanced (32) to match
+   the seeded sweep above.
+4. For each tier (Practice, Standard, Strong), play once as White and once as
+   Black: six games total.
+5. Across those six games, use both kinds of human deployment:
+   - accept a smart deployment candidate;
+   - arrange the human formation manually.
+   Record which kind you used in each game. If you want a balanced comparison,
+   run both deployment kinds for every tier and side (12 games total).
+6. In the first batch, set the human to move first in all six games. For an
+   optional second batch, set the agent to move first in all six games. Record
+   the chosen order.
+7. During each match, note any repeated or clearly poor choice you observe.
+   After the match, record the result, number of turns, challenge count, and
+   the observation. Include a concrete move or position in the note when
+   possible.
+8. Finish the batch before changing a heuristic. If you do change one
+   documented behavior, record the new revision, rerun the seeded sweep, and
+   repeat the same client batch.
+
+Use one row per match with these fields:
+
+```text
+revision,tier,human_side,budget,seed,first_player,human_deployment,result,turns,challenges,observations
+```
+
+### Seed limitation in the current clients
+
+The desktop and browser practice screens do not expose a seed setting. Repeating
+a game in either client does not create a new seed. Record the client seed as
+`fixed/not selectable`; varying your manually authored formation can explore
+different positions, but it is not a distinct-seed test. The current policy
+match seed is fixed in client code, and smart deployment preview uses its own
+fixed seed.
+
+The 100-seed command-line sweep above supplies seed variation for automated
+self-play, not human-versus-agent matches. A human comparison across distinct
+seeds requires a seed-selectable practice harness or client control. Until
+that exists, the client batch above is a fixed-seed behavior review and should
+be reported as such.
 
 ## Current policy hypotheses
 
