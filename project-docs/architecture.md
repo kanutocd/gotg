@@ -4,7 +4,7 @@
 
 MVP 3 builds on the MVP 2 engine with versioned saved formations, player-specific completed-match history delivery, and a browser-local match library with replay. MVP 2 added canonical game actions and resignation, accepted-action recording and replay, validated private archives, view-based legal-move guidance, and reproducible deployment randomization. The original implementation also includes core rules and setup validation, the versioned privacy-preserving protocol, hot-seat/network TUI, authoritative room server, shared client layer, and native desktop and browser reference clients. These milestone labels record implementation scope; they do not promise equal feature maturity across clients or imply product completeness.
 
-This document describes the current architecture of the Game of the Generals (Salpakan) project. It follows the twelve-section arc42 structure, adapted to the size and needs of this workspace.
+This document describes the current architecture of the Game of the Generals (Salpakan) project. It follows the twelve-section arc42 structure, adapted to the size and needs of this workspace. The `gotg-intelligence` policy crate is implemented, but no reference client currently integrates human-versus-agent or autoplay flows.
 
 This baseline describes implemented code. Future feature sketches and plans should be marked **Proposed** and kept distinct from statements about current behavior. Update the baseline label when the project adopts a new implementation milestone.
 
@@ -53,13 +53,14 @@ The main stakeholders are players, contributors maintaining the workspace, and R
 
 The engine and server own game truth. Frontends own presentation and input. In network mode, the shared protocol carries player commands and redacted events between clients and server. Browser HTTP and WebSocket operations are performed by JavaScript and passed to the Rust/Wasm controller as serialized messages.
 
-Out of scope for the current architecture are durable room storage, an AI opponent, clocks, and additional game variants.
+Out of scope for the current architecture are durable room storage, integrated AI match flows, clocks, and additional game variants.
 
 ## 4. Solution Strategy
 
 - **Core first:** model board state and classic rules in `gotg-core`; use it for authoritative transitions in hot-seat and server-hosted play. Keep it deterministic, UI-neutral, and transport-neutral.
 - **Privacy at the boundary:** keep complete state in the hot-seat session or server, then use core-generated `PlayerView`s for player-facing rendering and messages.
 - **Composable integration:** use `gotg-protocol` for versioned network contracts and `gotg-client` for optional UI-neutral setup/session behavior. Future applications can adopt only the layers they need.
+- **Separate strategy policy:** keep player-side intelligence in `gotg-intelligence`, which proposes validated deployments and actions from player-visible inputs. The policy does not own rules, and callers still submit actions through the ordinary authoritative path.
 - **Thin authoritative server:** keep network room lifecycle and transport in `gotg-server`; it applies commands through core and emits public challenge outcomes and a fresh view for each recipient.
 - **Replaceable applications:** keep rendering and device-specific input in app-specific code. Current TUI, desktop, and browser crates are reference apps, not a permanent or exhaustive set. `gotg-web` supplies the current Wasm boundary; browser JavaScript owns browser networking.
 - **Separate assets:** share artwork through `gotg-assets` where useful; the browser build copies those assets into its static web directory.
@@ -71,6 +72,7 @@ Out of scope for the current architecture are durable room storage, an AI oppone
 | Crate or component | Responsibility | Main dependencies |
 | --- | --- | --- |
 | `gotg-core` | Piece and board types, roster and deployment validation, combat, canonical action transitions including resignation, accepted-action recording and replay, validated private archives, view-based legal-move guidance, and player-view redaction. | Serde, `thiserror`; no I/O. |
+| `gotg-intelligence` | Seeded, finite-budget Practice policy that proposes reviewable deployment candidates and turn moves from player-safe inputs. It does not own rule validation or match state. | `gotg-core`, `rand`, `thiserror`. |
 | `gotg-protocol` | Version 3 JSON client/server messages, including resignation and redacted completed-match histories, and protocol errors; re-exports domain view types. | `gotg-core`, Serde, `serde_json`. |
 | `gotg-client` | Shared setup and session model, including local and network resignation dispatch, validated retention of the assigned player's completed history, client configuration, native transport support, platform-random and RNG-injected deployment, and player-view interaction guidance. | `gotg-core`, `gotg-protocol`. |
 | `gotg-server` | Room creation/joining, reconnect credentials, WebSocket transport, authoritative command processing, and per-player event delivery, including a separate redacted history when a match ends. | `gotg-core`, `gotg-protocol`, Axum, Tokio. |
@@ -80,7 +82,7 @@ Out of scope for the current architecture are durable room storage, an AI oppone
 | Browser host (`crates/gotg-web/web`) | HTML/CSS/JavaScript UI, browser HTTP/WebSocket I/O, and static piece artwork. | Generated `gotg-web` Wasm bindings and browser APIs. |
 | `gotg-assets` | Shared SVG piece artwork and favicon for Rust clients. | No runtime dependencies. |
 
-`gotg-protocol` depends on `gotg-core`; `gotg-client` depends on both. Frontends can use the shared client layer while importing protocol or core types where their rendering APIs need them. `gotg-server` depends on core and protocol and does not depend on client UI code.
+`gotg-protocol` depends on `gotg-core`; `gotg-client` depends on both. `gotg-intelligence` depends on `gotg-core` and remains separate from the client and protocol crates. Frontends can use the shared client layer while importing protocol, core, or intelligence types where their application needs them. `gotg-server` depends on core and protocol and does not depend on client UI code.
 
 ### Client evolution model
 
@@ -91,6 +93,7 @@ The reusable contracts are the primary integration surface:
 - Use `gotg-core` for authoritative game types and transitions when the application owns or embeds game state.
 - Use `gotg-protocol` to interoperate with `gotg-server`.
 - Use `gotg-client` for shared setup/session behavior when it fits the application. An integrator may implement its own client state or transport around core and protocol instead.
+- Use `gotg-intelligence` for its player-safe seeded policy when an application wants smart deployment candidates or a policy-controlled player. The crate currently supplies policy only; callers own preview/accept interaction and route proposed actions through the usual validation path.
 - Use `gotg-assets` when the shared piece artwork and its license fit the application.
 
 Keep changes in shared crates focused on behavior that is genuinely domain-level or UI-neutral. Do not expand a shared API solely to make reference clients look identical; frontend-specific capabilities belong in that application's crate. The workspace may continue compiling and testing all included reference apps, but their inclusion does not imply a promise of synchronized user-facing features.
@@ -137,6 +140,7 @@ The core API exposes `BoardState::pieces()` as arbiter-side data. Its callers mu
 | Deliverable | Build and runtime |
 | --- | --- |
 | TUI reference application | Rust executable `gotg-tui`, distributed as a workspace binary and published crate. Runs in a terminal using Crossterm/Ratatui. |
+| Intelligence policy | Rust library crate `gotg-intelligence`, distributed as a workspace crate. Consumers provide a player view or own deployment choices and receive a deployment candidate or proposed action. |
 | Desktop reference application | Rust executable `gotg-desktop`, distributed as a workspace binary and published crate. Runs as a native eframe application. |
 | Server | Rust executable `gotg-server`, distributed as a workspace binary and published crate. Binds to `0.0.0.0:3000` by default; bind address, CORS origins, and verbose logging are configurable. |
 | Browser reference application | `./crates/gotg-web/build.sh` builds the Wasm module, runs `wasm-bindgen`, and stages artwork and generated bindings under `crates/gotg-web/web`. The static app can be served by any static web host. |
