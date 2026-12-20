@@ -1,0 +1,13 @@
+[package]
+name              = "gotg-intelligence"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Player-safe strategy policies for Game of the Generals."
+repository.workspace = true
+readme = "README.md"
+
+[dependencies]
+gotg-core.workspace = true
+rand.workspace      = true
+thiserror.workspace = true

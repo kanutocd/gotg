@@ -1,0 +1,485 @@
+//! Player-safe, reproducible strategy policies for Game of the Generals.
+//!
+//! This crate proposes deployments and actions; `gotg-core` remains the
+//! authority for setup validation and game transitions. Policy inputs are
+//! limited to player-visible views, public observations, and the player's own
+//! deployment choices.
+
+use gotg_core::{
+    validate_deployment, ChallengeResult, GameAction, GameError, LegalMoveOccupancy, MaskedPiece,
+    Piece, PieceId, Player, PlayerView, Position, ViewGameState, ROSTER,
+};
+use rand::{rngs::StdRng, seq::SliceRandom, Rng, SeedableRng};
+use thiserror::Error;
+
+/// Maximum number of candidates considered by one policy decision.
+///
+/// The value cannot be zero, so policy calls always have a finite, non-empty
+/// budget. The Practice policy caps it at [`MAX_CANDIDATE_LIMIT`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CandidateBudget(usize);
+
+/// Largest candidate budget accepted by this crate.
+pub const MAX_CANDIDATE_LIMIT: usize = 256;
+
+impl CandidateBudget {
+    /// Creates a candidate budget if it is in `1..=MAX_CANDIDATE_LIMIT`.
+    pub const fn new(limit: usize) -> Option<Self> {
+        if limit > 0 && limit <= MAX_CANDIDATE_LIMIT {
+            Some(Self(limit))
+        } else {
+            None
+        }
+    }
+
+    /// Returns the configured finite candidate limit.
+    pub const fn limit(self) -> usize {
+        self.0
+    }
+}
+
+impl Default for CandidateBudget {
+    fn default() -> Self {
+        Self(32)
+    }
+}
+
+/// A piece and square manually selected by the player before smart fill.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ManualPlacement {
+    /// The player's own piece rank.
+    pub piece: Piece,
+    /// A square in the player's home zone.
+    pub position: Position,
+}
+
+/// Identifies whether a candidate placement came from the player or policy.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PlacementSource {
+    /// The player placed this piece; rerolls preserve it.
+    Manual,
+    /// The current policy candidate supplied this piece.
+    Generated,
+}
+
+/// One placement in a reviewed deployment candidate.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CandidatePlacement {
+    /// Piece rank, visible to its owner during deployment.
+    pub piece: Piece,
+    /// Home-zone square.
+    pub position: Position,
+    /// Provenance used by a client to preserve manual placements on reroll.
+    pub source: PlacementSource,
+}
+
+/// A complete, validated formation preview. It is not accepted or submitted.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DeploymentCandidate {
+    /// All 21 placements, including preserved manual placements.
+    pub placements: Vec<CandidatePlacement>,
+    /// Seed used to reproduce this candidate.
+    pub seed: u64,
+    /// Candidate ordinal. Increment this to request another candidate.
+    pub ordinal: u64,
+}
+
+/// Public-safe information about one event already observed by a player.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PublicObservation {
+    /// Accepted action, which contains no piece rank.
+    pub action: GameAction,
+    /// Public challenge outcome, if the action challenged a piece.
+    pub challenge: Option<ChallengeResult>,
+    /// Opaque IDs removed by the action.
+    pub removed: Vec<PieceId>,
+}
+
+/// Errors returned when a policy cannot produce a usable proposal.
+#[derive(Clone, Debug, Eq, PartialEq, Error)]
+pub enum IntelligenceError {
+    /// Manual placements are duplicated, outside the home zone, or exceed the roster.
+    #[error("manual placements are not a valid subset of the player's deployment")]
+    InvalidManualPlacements,
+    /// The supplied view is not an active turn for its viewer.
+    #[error("player view does not describe the viewer's active turn")]
+    NotPlayerTurn,
+    /// The supplied view contains no legal move for its active player.
+    #[error("the player view contains no legal move")]
+    NoLegalMove,
+    /// Core validation rejected a generated complete formation.
+    #[error("generated deployment failed core validation: {0}")]
+    InvalidGeneratedDeployment(GameError),
+}
+
+/// Seeded, finite-budget baseline intelligence suitable for practice.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PracticePolicy {
+    seed: u64,
+    budget: CandidateBudget,
+}
+
+impl PracticePolicy {
+    /// Creates the Practice policy with an explicit seed and candidate budget.
+    pub const fn new(seed: u64, budget: CandidateBudget) -> Self {
+        Self { seed, budget }
+    }
+
+    /// Returns the policy's candidate budget.
+    pub const fn budget(self) -> CandidateBudget {
+        self.budget
+    }
+
+    /// Generates a complete formation candidate while preserving manual pieces.
+    ///
+    /// Pass only player-authored manual placements, not the generated pieces
+    /// from the previously previewed candidate. Change `ordinal` to produce a
+    /// reproducible reroll. The returned candidate is not accepted or submitted.
+    pub fn deployment_candidate(
+        self,
+        player: Player,
+        manual: &[ManualPlacement],
+        ordinal: u64,
+    ) -> Result<DeploymentCandidate, IntelligenceError> {
+        validate_manual(player, manual)?;
+        let mut rng = StdRng::seed_from_u64(mix_seed(self.seed, ordinal));
+        let mut best_score = i32::MIN;
+        let mut best: Option<Vec<CandidatePlacement>> = None;
+
+        for _ in 0..self.budget.limit() {
+            let candidate = complete_candidate(player, manual, &mut rng);
+            let core_placements: Vec<_> = candidate
+                .iter()
+                .map(|placement| (placement.piece, placement.position))
+                .collect();
+            validate_deployment(player, &core_placements)
+                .map_err(IntelligenceError::InvalidGeneratedDeployment)?;
+            let score = score_deployment(player, &candidate);
+            if score > best_score {
+                best_score = score;
+                best = Some(candidate);
+            }
+        }
+
+        // A non-empty, bounded budget always generates at least one candidate.
+        match best {
+            Some(placements) => Ok(DeploymentCandidate {
+                placements,
+                seed: self.seed,
+                ordinal,
+            }),
+            None => Err(IntelligenceError::InvalidManualPlacements),
+        }
+    }
+
+    /// Proposes a legal move using only the player's redacted view and public history.
+    ///
+    /// The first baseline does not yet reason over event history; accepting the
+    /// history here gives later policies a public-only extension point. Candidate
+    /// generation and scoring never inspect hidden ranks.
+    pub fn choose_move(
+        self,
+        view: &PlayerView,
+        _public_history: &[PublicObservation],
+    ) -> Result<GameAction, IntelligenceError> {
+        let player = view.viewer;
+        if !matches!(view.state, ViewGameState::InProgress { turn, pending_draw: None } if turn == player)
+        {
+            return Err(IntelligenceError::NotPlayerTurn);
+        }
+
+        let mut candidates = Vec::new();
+        for piece in view
+            .pieces
+            .iter()
+            .filter(|piece| piece.owner == player && matches!(piece.piece, MaskedPiece::Visible(_)))
+        {
+            for destination in view.legal_move_destinations(piece.position) {
+                let rank = match piece.piece {
+                    MaskedPiece::Visible(rank) => rank,
+                    MaskedPiece::Hidden { .. } => continue,
+                };
+                candidates.push((
+                    piece.position,
+                    destination.position,
+                    destination.occupancy,
+                    rank,
+                ));
+            }
+        }
+        if candidates.is_empty() {
+            return Err(IntelligenceError::NoLegalMove);
+        }
+
+        // The board bounds total legal destinations. Shuffle before truncation
+        // so the finite scoring budget does not systematically favor early IDs.
+        let mut rng = StdRng::seed_from_u64(self.seed);
+        candidates.shuffle(&mut rng);
+        candidates.truncate(self.budget.limit());
+
+        let best_score = candidates
+            .iter()
+            .map(|(from, to, occupancy, rank)| score_move(player, *from, *to, *occupancy, *rank))
+            .max()
+            .ok_or(IntelligenceError::NoLegalMove)?;
+        let best: Vec<_> = candidates
+            .into_iter()
+            .filter(|(from, to, occupancy, rank)| {
+                score_move(player, *from, *to, *occupancy, *rank) == best_score
+            })
+            .collect();
+        let mut rng = StdRng::seed_from_u64(mix_seed(self.seed, best_score as u64));
+        let (from, to, _, _) = best
+            .choose(&mut rng)
+            .copied()
+            .ok_or(IntelligenceError::NoLegalMove)?;
+        Ok(GameAction::Move { player, from, to })
+    }
+}
+
+fn validate_manual(player: Player, manual: &[ManualPlacement]) -> Result<(), IntelligenceError> {
+    let mut remaining = ROSTER.to_vec();
+    let mut positions = std::collections::BTreeSet::new();
+    for placement in manual {
+        let in_home = match player {
+            Player::White => placement.position.row <= 2,
+            Player::Black => placement.position.row >= 5,
+        };
+        if !in_home
+            || placement.position.row >= 8
+            || placement.position.col >= 9
+            || !positions.insert(placement.position)
+        {
+            return Err(IntelligenceError::InvalidManualPlacements);
+        }
+        let Some(index) = remaining.iter().position(|piece| *piece == placement.piece) else {
+            return Err(IntelligenceError::InvalidManualPlacements);
+        };
+        remaining.remove(index);
+    }
+    Ok(())
+}
+
+fn complete_candidate<R: Rng + ?Sized>(
+    player: Player,
+    manual: &[ManualPlacement],
+    rng: &mut R,
+) -> Vec<CandidatePlacement> {
+    let mut remaining = ROSTER.to_vec();
+    for placement in manual {
+        if let Some(index) = remaining.iter().position(|piece| *piece == placement.piece) {
+            remaining.remove(index);
+        }
+    }
+    let start_row = if player == Player::White { 0 } else { 5 };
+    let mut open_squares: Vec<_> = (start_row..start_row + 3)
+        .flat_map(|row| (0..9).map(move |col| Position { row, col }))
+        .filter(|position| !manual.iter().any(|placed| placed.position == *position))
+        .collect();
+    remaining.shuffle(rng);
+    open_squares.shuffle(rng);
+    let generated = remaining
+        .into_iter()
+        .zip(open_squares)
+        .map(|(piece, position)| CandidatePlacement {
+            piece,
+            position,
+            source: PlacementSource::Generated,
+        });
+    manual
+        .iter()
+        .map(|placement| CandidatePlacement {
+            piece: placement.piece,
+            position: placement.position,
+            source: PlacementSource::Manual,
+        })
+        .chain(generated)
+        .collect()
+}
+
+fn score_deployment(player: Player, placements: &[CandidatePlacement]) -> i32 {
+    let back_row = if player == Player::White { 0 } else { 7 };
+    let Some(flag) = placements
+        .iter()
+        .find(|placement| placement.piece == Piece::Flag)
+    else {
+        return i32::MIN;
+    };
+    let mut score = if flag.position.row == back_row { 4 } else { 0 };
+    if flag.position.col == 0 || flag.position.col == 8 {
+        score += 2;
+    }
+    for placement in placements
+        .iter()
+        .filter(|placement| placement.piece == Piece::Private)
+    {
+        if flag.position.row.abs_diff(placement.position.row)
+            + flag.position.col.abs_diff(placement.position.col)
+            == 1
+        {
+            score += 1;
+        }
+    }
+    score
+}
+
+fn score_move(
+    player: Player,
+    from: Position,
+    to: Position,
+    occupancy: LegalMoveOccupancy,
+    rank: Piece,
+) -> i32 {
+    let forward = if player == Player::White {
+        to.row as i32 - from.row as i32
+    } else {
+        from.row as i32 - to.row as i32
+    };
+    let mut score = forward * 2;
+    if occupancy == LegalMoveOccupancy::Opponent {
+        score += 1;
+    }
+    if rank == Piece::Flag && forward > 0 {
+        score += 1;
+    }
+    score
+}
+
+fn mix_seed(seed: u64, value: u64) -> u64 {
+    let mut mixed = seed ^ value.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    mixed ^ (mixed >> 31)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gotg_core::{BoardState, GameRecorder, PlacedPiece};
+
+    fn full_setup(black_ranks_reversed: bool) -> Vec<PlacedPiece> {
+        let mut pieces = Vec::with_capacity(42);
+        for (player, start_row) in [(Player::White, 0), (Player::Black, 5)] {
+            let mut roster = ROSTER.to_vec();
+            if player == Player::Black && black_ranks_reversed {
+                roster.reverse();
+            }
+            for (index, piece) in roster.into_iter().enumerate() {
+                let position = Position {
+                    row: start_row + (index / 9) as u8,
+                    col: (index % 9) as u8,
+                };
+                pieces.push(PlacedPiece {
+                    id: PieceId((pieces.len() + 1) as u32),
+                    owner: player,
+                    piece,
+                    position,
+                });
+            }
+        }
+        pieces
+    }
+
+    #[test]
+    fn deployment_is_reproducible_for_seed_and_ordinal() {
+        let policy = PracticePolicy::new(0x51A1, CandidateBudget::default());
+        let first = policy
+            .deployment_candidate(Player::White, &[], 0)
+            .expect("valid generated deployment");
+        let second = policy
+            .deployment_candidate(Player::White, &[], 0)
+            .expect("same valid generated deployment");
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn deployment_reroll_preserves_manual_placements_and_replaces_generated_ones() {
+        let policy = PracticePolicy::new(0x51A1, CandidateBudget::default());
+        let manual = [ManualPlacement {
+            piece: Piece::General5Star,
+            position: Position { row: 1, col: 4 },
+        }];
+        let first = policy
+            .deployment_candidate(Player::White, &manual, 0)
+            .expect("valid first candidate");
+        let reroll = policy
+            .deployment_candidate(Player::White, &manual, 1)
+            .expect("valid reroll");
+        assert_eq!(first.placements.len(), ROSTER.len());
+        assert_eq!(reroll.placements.len(), ROSTER.len());
+        for candidate in [&first, &reroll] {
+            assert!(candidate.placements.iter().any(|placement| {
+                placement.piece == manual[0].piece
+                    && placement.position == manual[0].position
+                    && placement.source == PlacementSource::Manual
+            }));
+            let placements: Vec<_> = candidate
+                .placements
+                .iter()
+                .map(|placement| (placement.piece, placement.position))
+                .collect();
+            validate_deployment(Player::White, &placements).expect("candidate is valid");
+        }
+        assert_ne!(first.placements, reroll.placements);
+        assert!(first
+            .placements
+            .iter()
+            .filter(|placement| placement.source == PlacementSource::Generated)
+            .all(|placement| placement.position != manual[0].position));
+    }
+
+    #[test]
+    fn invalid_manual_placement_is_rejected() {
+        let policy = PracticePolicy::new(1, CandidateBudget::default());
+        let manual = [ManualPlacement {
+            piece: Piece::Flag,
+            position: Position { row: 4, col: 3 },
+        }];
+        assert_eq!(
+            policy.deployment_candidate(Player::White, &manual, 0),
+            Err(IntelligenceError::InvalidManualPlacements)
+        );
+    }
+
+    #[test]
+    fn candidate_budget_rejects_zero_and_values_over_the_cap() {
+        assert_eq!(CandidateBudget::new(0), None);
+        assert_eq!(CandidateBudget::new(MAX_CANDIDATE_LIMIT + 1), None);
+        assert_eq!(CandidateBudget::new(1).map(CandidateBudget::limit), Some(1));
+    }
+
+    #[test]
+    fn move_is_reproducible_legal_and_accepted_by_core() {
+        let setup = full_setup(false);
+        let board = BoardState::setup(setup.clone(), Player::White).expect("valid board");
+        let view = board.to_player_view(Player::White);
+        let policy = PracticePolicy::new(42, CandidateBudget::default());
+        let action = policy
+            .choose_move(&view, &[])
+            .expect("active player has a move");
+        assert_eq!(
+            action,
+            policy.choose_move(&view, &[]).expect("same proposal")
+        );
+        let mut recorder = GameRecorder::new(setup, Player::White).expect("valid recorder");
+        recorder
+            .apply_action(action)
+            .expect("core accepts proposed move");
+    }
+
+    #[test]
+    fn move_does_not_depend_on_hidden_opponent_ranks() {
+        let first_board =
+            BoardState::setup(full_setup(false), Player::White).expect("valid first board");
+        let second_board =
+            BoardState::setup(full_setup(true), Player::White).expect("valid second board");
+        let first_view = first_board.to_player_view(Player::White);
+        let second_view = second_board.to_player_view(Player::White);
+        assert_eq!(first_view, second_view);
+        let policy = PracticePolicy::new(99, CandidateBudget::default());
+        assert_eq!(
+            policy.choose_move(&first_view, &[]),
+            policy.choose_move(&second_view, &[])
+        );
+    }
+}

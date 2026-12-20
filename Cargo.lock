@@ -1729,6 +1729,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "gotg-intelligence"
+version = "0.2.0"
+dependencies = [
+ "gotg-core",
+ "rand",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "gotg-protocol"
 version = "0.2.0"
 dependencies = [
