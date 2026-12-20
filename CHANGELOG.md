@@ -15,7 +15,7 @@ This file records released behavior and meaningful changes prepared for the next
 ### Compatibility
 
 - The wire protocol moved from version 1 in `v0.1.3` to version 3. Version 2 added resignation; version 3 adds player-specific completed-match history delivery. The protocol does not negotiate versions, so clients and server must use the same version.
-- Workspace crates and the npm package are intended to share the release version. Update internal crate dependency requirements when preparing the coordinated release.
+- Workspace crates and the npm package are aligned at `0.2.0`, and internal crate dependency requirements target the same version.
 
 ### Not included
 
