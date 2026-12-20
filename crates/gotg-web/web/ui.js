@@ -1,4 +1,5 @@
 import init, { WebGame } from "./pkg/gotg_web.js";
+import { createMatchLibrary, MATCH_LIBRARY_KEY } from "./match-library.mjs";
 
 const assets = "./assets/pieces/";
 const pieceFiles = {
@@ -14,7 +15,6 @@ const shortNames = {
 const app = document.querySelector("#app");
 const notice = document.querySelector("#notice");
 const formationsStorageKey = "gotg.saved-formations.v1";
-const matchesStorageKey = "gotg.completed-matches.v1";
 let selected = null;
 let selectedDeployment = null;
 let activeDrag = null;
@@ -25,10 +25,13 @@ let roomCode = new URLSearchParams(window.location.search).get("room") ?? "";
 let showingMatchLibrary = false;
 let replayMatchId = null;
 let replayStep = 0;
-let savedHistoryIds = new Set();
 
 await init();
 const game = new WebGame();
+const matchLibrary = createMatchLibrary({
+  storage: window.localStorage,
+  validateHistory: (history) => JSON.parse(game.validate_completed_history_json(JSON.stringify(history))),
+});
 render();
 
 function state() { return JSON.parse(game.state_json()); }
@@ -42,47 +45,8 @@ function readSavedFormations() {
 function writeSavedFormations(formations) {
   window.localStorage.setItem(formationsStorageKey, JSON.stringify(formations));
 }
-function readMatchLibrary() {
-  const raw = window.localStorage.getItem(matchesStorageKey);
-  if (raw === null) return { matches: [], invalidCount: 0 };
-  const store = JSON.parse(raw);
-  if (store?.format_version !== 1 || !Array.isArray(store.matches)) {
-    throw new Error("Saved match library uses an unsupported format.");
-  }
-  const matches = [];
-  let invalidCount = 0;
-  for (const entry of store.matches) {
-    try {
-      if (typeof entry?.id !== "string" || !Number.isFinite(Date.parse(entry.completed_at))) throw new Error("invalid match metadata");
-      const history = JSON.parse(game.validate_completed_history_json(JSON.stringify(entry.history)));
-      if (entry.viewer !== history.viewer) throw new Error("viewer does not match history");
-      matches.push({ ...entry, history });
-    } catch {
-      invalidCount += 1;
-    }
-  }
-  return { matches, invalidCount };
-}
-function writeMatchLibrary(matches) {
-  window.localStorage.setItem(matchesStorageKey, JSON.stringify({ format_version: 1, matches }));
-}
 function saveCompletedHistory() {
-  const historyJson = game.completed_history_json();
-  if (!historyJson) return false;
-  const history = JSON.parse(game.validate_completed_history_json(historyJson));
-  const key = JSON.stringify(history);
-  if (savedHistoryIds.has(key)) return true;
-  const { matches } = readMatchLibrary();
-  if (matches.some((entry) => JSON.stringify(entry.history) === key)) {
-    savedHistoryIds.add(key);
-    return true;
-  }
-  const completedAt = new Date().toISOString();
-  const id = `${Date.now()}-${history.viewer}-${Math.random().toString(36).slice(2)}`;
-  matches.unshift({ id, completed_at: completedAt, viewer: history.viewer, history });
-  writeMatchLibrary(matches);
-  savedHistoryIds.add(key);
-  return true;
+  return matchLibrary.save(game.completed_history_json());
 }
 function selectedFormationIndex(select) {
   if (!select || select.value === "") return null;
@@ -176,7 +140,7 @@ function renderMatchLibrary() {
   const returnToFinished = state().phase === "finished";
   let library;
   let error = "";
-  try { library = readMatchLibrary(); }
+  try { library = matchLibrary.read(); }
   catch (problem) { error = problem.message ?? String(problem); library = { matches: [], invalidCount: 0 }; }
   const selectedMatch = library.matches.find((entry) => entry.id === replayMatchId);
   if (replayMatchId && !selectedMatch) replayMatchId = null;
@@ -192,7 +156,7 @@ function renderMatchLibrary() {
     app.querySelector("#replay-next").addEventListener("click", () => { replayStep += 1; render(); });
     app.querySelector("#delete-match").addEventListener("click", () => {
       try {
-        writeMatchLibrary(library.matches.filter((entry) => entry.id !== selectedMatch.id));
+        matchLibrary.remove(selectedMatch.id);
         replayMatchId = null;
         game.set_notice("Deleted the saved match from this browser.");
         render();
@@ -204,7 +168,7 @@ function renderMatchLibrary() {
   app.innerHTML = `<section class="setup"><h2>Completed matches</h2><p>Saved histories are local to this browser and visible to people who can access this browser profile.</p>${error ? `<p role="alert">Could not read saved matches: ${escapeHtml(error)}</p><button id="clear-match-library">Clear unreadable match data</button>` : ""}${library.invalidCount ? `<p role="alert">Skipped ${library.invalidCount} unsupported or corrupt saved match record(s). Other matches remain available.</p>` : ""}${rows ? `<ul class="match-list">${rows}</ul>` : "<p>No completed matches saved in this browser.</p>"}<button id="back-to-setup">${returnToFinished ? "Back to completed match" : "Back to setup"}</button></section>`;
   app.querySelector("#back-to-setup").addEventListener("click", () => { showingMatchLibrary = false; render(); });
   app.querySelector("#clear-match-library")?.addEventListener("click", () => {
-    try { window.localStorage.removeItem(matchesStorageKey); render(); }
+    try { window.localStorage.removeItem(MATCH_LIBRARY_KEY); render(); }
     catch (problem) { notice.textContent = `Could not clear saved matches: ${problem.message ?? String(problem)}`; }
   });
   app.querySelectorAll("[data-open-match]").forEach((button) => button.addEventListener("click", () => {
@@ -215,8 +179,7 @@ function renderMatchLibrary() {
   app.querySelectorAll("[data-delete-match]").forEach((button) => button.addEventListener("click", () => {
     try {
       const index = Number(button.dataset.deleteMatch);
-      const remaining = library.matches.filter((_, itemIndex) => itemIndex !== index);
-      writeMatchLibrary(remaining);
+      matchLibrary.remove(library.matches[index].id);
       render();
     } catch (problem) { notice.textContent = `Could not delete saved match: ${problem.message ?? String(problem)}`; }
   }));
