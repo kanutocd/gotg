@@ -1,6 +1,6 @@
 # GotG Engine Intelligence Implementation Plan
 
-> **IN PROGRESS — PHASE 1 COMPLETE; TARGET: TBD (post-v0.2.0 candidate)**
+> **IN PROGRESS — PHASE 1 COMPLETE; PHASE 2 IMPLEMENTED, MANUAL UI REVIEW PENDING; TARGET: TBD (post-v0.2.0 candidate)**
 >
 > This plan describes proposed work. It is not evidence that an intelligence agent exists or a release commitment. Agent policies remain outside `gotg-core`.
 
@@ -14,7 +14,7 @@ The initial policies should be reproducible and have configurable, bounded decis
 
 - `gotg-core` owns setup validation, `PlayerView` redaction, legal-move guidance, and authoritative action validation. `BoardState::to_player_view` gives a player their own ranks and masks opposing ranks. `GameRecorder` applies accepted actions and records them.
 - `gotg-client` provides deployment helpers, hot-seat and network `ClientSession` behavior, and command dispatch. It does not contain an opponent policy or a local agent match runner.
-- `gotg-intelligence` now provides a seeded, finite-budget Practice policy. It generates validated deployment previews from player-owned manual placements and proposes a legal move from `PlayerView` plus a public-observation input. No reference client currently integrates the crate.
+- `gotg-intelligence` provides a seeded, finite-budget Practice policy plus local human-versus-agent and agent-versus-agent runners. It generates validated deployment previews from player-owned manual placements and proposes moves from player-specific views. `gotg-desktop` now integrates practice setup and gameplay plus autoplay controls; the new visual flows have not yet received manual UI review in this environment.
 - `gotg-protocol` provides versioned multiplayer messages. The agent feature does not require a protocol change for local play.
 - `gotg-tui`, `gotg-desktop`, and `gotg-web` are independent presentation clients. No client currently integrates an intelligence policy.
 - Existing crate and privacy boundaries are documented in [the architecture](architecture.md). This baseline was checked against the current workspace source when preparing this proposal.
@@ -80,10 +80,10 @@ The optional demo runner owns two policy instances and a `GameRecorder`, request
 
 ### Phase 2: Human-versus-agent and local autoplay flow
 
-- **Changes:** Integrate the policy with one chosen reference client for a local human-versus-agent match. In setup, let the player select smartness, preview a candidate, accept it, or request another candidate. Add agent-versus-agent autoplay using two independently seeded policies and player-specific views. Surface public transition results and redacted spectator information; add start, pause, resume, and step controls if these fit the chosen client. Route every proposal through the ordinary core/session action path.
-- **Dependencies:** Phase 1. Choose the first client and decide whether autoplay orchestration can remain in that client or has a concrete second consumer that justifies a UI-neutral runner in `gotg-intelligence`.
-- **Acceptance criteria:** A human can complete a local match against the agent. During setup, a human can inspect, accept, and reroll a smart deployment without losing manual placements. Two agents can advance a reproducible demo to a normal game result or an explicit bounded stop condition. Neither policy nor the live spectator presentation sees opposing ranks. Rejected actions are handled as policy/integration errors and are not silently applied. Existing network and hot-seat flows continue to use their existing paths.
-- **Verification:** Focused integration tests for complete agent-driven matches, view privacy, reproducible autoplay, stop/pause/step behavior where implemented, and ordinary result handling. Manually review the selected client flow at the supported target(s), then run workspace checks.
+- **Changes:** Selected `gotg-desktop`. Added reusable local match and autoplay runners to `gotg-intelligence`; added a human-side picker, smart deployment preview/accept/reroll with Quick/Balanced/Thorough finite search budgets, and human-versus-Practice play. Added two-agent autoplay with step, play, pause, stop, public challenge outcomes, and a 500-step UI presentation stop that does not claim a game result. Agent actions go through `GameRecorder`; policy inputs are side-specific views.
+- **Dependencies:** Phase 1. Resolved by keeping runners in `gotg-intelligence` because both local practice and autoplay need a shared core-validated orchestration boundary.
+- **Acceptance criteria:** Implemented, automated runner checks pass. Manual placement is retained across smart rerolls; candidates require explicit acceptance. Human actions and agent moves use the recorder. Demo frames carry positions, owners, and public transition results without rank fields. Desktop hot-seat and network pathways remain in their previous branches. Manual UI review is pending because the computer-use host returned no app surfaces/windows, so this phase is not yet marked complete.
+- **Verification:** `cargo check -p gotg-desktop`, `cargo test -p gotg-desktop`, `cargo test -p gotg-intelligence` (10 runner/policy tests), and `cargo clippy -p gotg-intelligence -p gotg-desktop --all-targets -- -D warnings` passed. The computer-use inventory reported no available apps and an unavailable browser host; a visual interaction review could not be performed.
 
 ### Phase 3: Calibrated intelligence tiers
 
@@ -127,7 +127,7 @@ Tests should construct states that differ only in hidden opponent ranks but yiel
 
 ## Status updates
 
-Phase 1 is implemented and verified. Phases 2 and 3 remain proposed; the overall feature is not complete. Update this status as later phases begin and finish. Update [the architecture](architecture.md) when delivered work changes a durable system boundary or decision.
+Phase 1 is implemented and verified. Phase 2 code and automated checks are in place; manual desktop UI review remains outstanding. Phase 3 remains proposed, so the overall feature is not complete. Update this status as later phases begin and finish. Update [the architecture](architecture.md) when delivered work changes a durable system boundary or decision.
 
 ## Related documents
 

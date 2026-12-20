@@ -4,7 +4,7 @@
 
 MVP 3 builds on the MVP 2 engine with versioned saved formations, player-specific completed-match history delivery, and a browser-local match library with replay. MVP 2 added canonical game actions and resignation, accepted-action recording and replay, validated private archives, view-based legal-move guidance, and reproducible deployment randomization. The original implementation also includes core rules and setup validation, the versioned privacy-preserving protocol, hot-seat/network TUI, authoritative room server, shared client layer, and native desktop and browser reference clients. These milestone labels record implementation scope; they do not promise equal feature maturity across clients or imply product completeness.
 
-This document describes the current architecture of the Game of the Generals (Salpakan) project. It follows the twelve-section arc42 structure, adapted to the size and needs of this workspace. The `gotg-intelligence` policy crate is implemented, but no reference client currently integrates human-versus-agent or autoplay flows.
+This document describes the current architecture of the Game of the Generals (Salpakan) project. It follows the twelve-section arc42 structure, adapted to the size and needs of this workspace. `gotg-desktop` integrates local human-versus-Practice play and a rank-masked agent autoplay demo; those flows use `gotg-intelligence` and local core validation.
 
 This baseline describes implemented code. Future feature sketches and plans should be marked **Proposed** and kept distinct from statements about current behavior. Update the baseline label when the project adopts a new implementation milestone.
 
@@ -77,7 +77,7 @@ Out of scope for the current architecture are durable room storage, integrated A
 | `gotg-client` | Shared setup and session model, including local and network resignation dispatch, validated retention of the assigned player's completed history, client configuration, native transport support, platform-random and RNG-injected deployment, and player-view interaction guidance. | `gotg-core`, `gotg-protocol`. |
 | `gotg-server` | Room creation/joining, reconnect credentials, WebSocket transport, authoritative command processing, and per-player event delivery, including a separate redacted history when a match ends. | `gotg-core`, `gotg-protocol`, Axum, Tokio. |
 | `gotg-tui` | Terminal rendering, keyboard/mouse controls, hot-seat handoff, and network client flow. | `gotg-client`, `gotg-core`, `gotg-protocol`, Ratatui, Crossterm. |
-| `gotg-desktop` | Native egui interface and piece-art rendering for hot-seat and network play. | `gotg-client`, `gotg-protocol`, `gotg-assets`, eframe. |
+| `gotg-desktop` | Native egui interface and piece-art rendering for hot-seat, network, human-versus-Practice, and rank-masked agent autoplay flows. | `gotg-client`, `gotg-intelligence`, `gotg-core`, `gotg-protocol`, `gotg-assets`, eframe. |
 | `gotg-web` | `wasm-bindgen` API exposing a Rust web controller to JavaScript. | `gotg-client`, `gotg-protocol`, `wasm-bindgen`. |
 | Browser host (`crates/gotg-web/web`) | HTML/CSS/JavaScript UI, browser HTTP/WebSocket I/O, and static piece artwork. | Generated `gotg-web` Wasm bindings and browser APIs. |
 | `gotg-assets` | Shared SVG piece artwork and favicon for Rust clients. | No runtime dependencies. |
@@ -93,7 +93,7 @@ The reusable contracts are the primary integration surface:
 - Use `gotg-core` for authoritative game types and transitions when the application owns or embeds game state.
 - Use `gotg-protocol` to interoperate with `gotg-server`.
 - Use `gotg-client` for shared setup/session behavior when it fits the application. An integrator may implement its own client state or transport around core and protocol instead.
-- Use `gotg-intelligence` for its player-safe seeded policy when an application wants smart deployment candidates or a policy-controlled player. The crate currently supplies policy only; callers own preview/accept interaction and route proposed actions through the usual validation path.
+- Use `gotg-intelligence` for player-safe seeded policies and local human-versus-agent or agent-versus-agent orchestration. Clients own preview/accept interaction and playback timing; proposed actions still pass through the ordinary core validation path.
 - Use `gotg-assets` when the shared piece artwork and its license fit the application.
 
 Keep changes in shared crates focused on behavior that is genuinely domain-level or UI-neutral. Do not expand a shared API solely to make reference clients look identical; frontend-specific capabilities belong in that application's crate. The workspace may continue compiling and testing all included reference apps, but their inclusion does not imply a promise of synchronized user-facing features.
@@ -118,6 +118,12 @@ The core API exposes `BoardState::pieces()` as arbiter-side data. Its callers mu
 3. The session exposes the first player's redacted view.
 4. A `ClientCommand` is translated to a core `GameAction` and applied through `BoardState::apply_action`; the session creates a view for the next active player. Resignation ends the match immediately without revealing the opponent's ranks.
 5. The frontend masks the board during handoff, then renders only the next player's view.
+
+### Desktop human-versus-intelligence and autoplay
+
+`gotg-desktop` can build a local `PracticeMatch` with complete deployments validated by `GameRecorder`. A human receives their side's `PlayerView`; the agent receives only its side's view and public observations. Each side's action goes through the recorder. In setup, the desktop client displays a `DeploymentCandidate` for review and submits it only after explicit acceptance; rerolls preserve the manual placements tracked by the setup screen.
+
+The autoplay flow uses `AutoplayMatch` with two independently seeded policies. The runner keeps its recorder private and returns a `SpectatorFrame` containing piece IDs, owners, positions, public state, and the last rank-free transition. The desktop UI owns play/pause/step timing and stops playback at 500 steps with a presentation-limit message, not a game result.
 
 ### Server-hosted match
 
