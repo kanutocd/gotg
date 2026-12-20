@@ -1027,10 +1027,13 @@ fn draw_autoplay_frame(app: &mut GameApp, ui: &mut egui::Ui, frame: SpectatorFra
                     if ui.button("Pause").clicked() {
                         app.autoplay_running = false;
                     }
+                    ui.label("Step is available while paused.");
                 } else if ui.button("Play").clicked() {
                     app.autoplay_running = true;
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(450));
                 }
-                if ui.button("Step").clicked() {
+                if !app.autoplay_running && ui.button("Step").clicked() {
                     app.autoplay_step();
                 }
                 if ui.button("Stop demo").clicked() {
