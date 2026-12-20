@@ -1,8 +1,8 @@
 # GotG Engine Feature Implementation Plan — MVP 3
 
-> **PHASE 1 IMPLEMENTED — TARGET: MVP 3**
+> **PHASE 2 IMPLEMENTED — TARGET: MVP 3**
 >
-> Phase 1 is implemented. The later phases remain proposed work, not implemented behavior or a release commitment. This plan follows the reusable structure in [the implementation plan template](implementation-plan-template.md).
+> Phases 1 and 2 are implemented. Phase 3 remains proposed work, not implemented behavior or a release commitment. This plan follows the reusable structure in [the implementation plan template](implementation-plan-template.md).
 
 ## Goal
 
@@ -70,6 +70,8 @@ The history event should carry replay data sufficient to render the public views
 
 ### Phase 2: Redacted completed-match protocol event
 
+**Status: Implemented.**
+
 - **Changes:** Add a versioned protocol event for completed public history. At completion, the server derives `public_history(White)` and `public_history(Black)` separately and delivers only the corresponding one to each connected player. Update protocol version metadata and the web client together.
 - **Dependencies:** Phase 1 is independent; this phase depends on confirming `PublicGameHistory` is sufficient for client replay and wire serialization.
 - **Acceptance criteria:** Each participant receives a complete, replayable history after a completed network match; payloads are player-specific; neither projection reveals opponent ranks beyond public game outcomes; disconnected recipients do not cause the server to leak the other projection or fail the match transition.
@@ -115,6 +117,12 @@ Do not claim cloud backup or cross-device history. If persistence is cleared or 
 
 Phase 1 is implemented: saved formations use a versioned shared format, core-backed validation, local browser storage, and web controls for save, load, overwrite, and delete. A controller regression test verifies malformed JSON, unsupported versions, incomplete rosters, duplicate squares, and out-of-zone pieces are rejected without changing the active deployment.
 
-Verification passed: `cargo fmt --all -- --check`; focused client/web tests and Clippy; the Wasm web build; JavaScript syntax checking; and the browser flow for save, reload, select, overwrite, and delete. The stored payload contained only `format_version`, `name`, and the player's 21 pieces. A simulated storage quota error was shown to the player. Full-workspace tests and Clippy passed in a temporary copy using the checksum-matching `wgpu-core` crate archive because the local Cargo source for that dependency was corrupted; Clippy reported one upstream `wgpu-core` lint-expectation warning.
+Phase 2 is implemented: protocol version 3 carries a redacted `CompletedHistory` event; the server derives independent histories for White and Black after every terminal action; and the shared client validates the history version, viewer, and terminal final view before retaining it. The Wasm controller exposes the received history as JSON for the later local match library.
+
+Phase 1 verification passed: `cargo fmt --all -- --check`; focused client/web tests and Clippy; the Wasm web build; JavaScript syntax checking; and the browser flow for save, reload, select, overwrite, and delete. The stored payload contained only `format_version`, `name`, and the player's 21 pieces. A simulated storage quota error was shown to the player. Full-workspace tests and Clippy passed in a temporary copy using the checksum-matching `wgpu-core` crate archive because the local Cargo source for that dependency was corrupted; Clippy reported one upstream `wgpu-core` lint-expectation warning.
+
+Phase 2 verification passed: protocol serialization tests confirmed the version 3 envelope, replay contents, and hidden-rank redaction in every snapshot for each viewer. Server tests confirmed separate recipient histories and that a disconnected recipient neither receives another player's history nor prevents the connected player's resignation from completing. The web-controller test confirmed the received player-specific history is available as JSON. The affected protocol, client, web, and server crates passed their tests and Clippy checks.
+
+The full workspace test suite passed on Rust stable in a temporary copy after the sandbox blocked the server's local WebSocket listener. Full-workspace Clippy passed in the same copy; its only emitted warning is the upstream `wgpu-core` lint-expectation warning noted above. The temporary copy used the checksum-matching Cargo archive rather than the corrupted cached `wgpu-core` source.
 
 Update this status and phase progress during delivery. Mark a phase implemented only after every in-scope acceptance criterion and verification has passed. Update [the architecture](architecture.md) only if delivered behavior changes durable system boundaries or decisions.

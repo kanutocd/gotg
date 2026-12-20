@@ -1,8 +1,8 @@
 # GotG Software Architecture
 
-**Implementation baseline: MVP 2 — Engine Capabilities** (project-stage label, not a release version)
+**Implementation baseline: MVP 3, Phase 2 — Redacted completed-match delivery** (project-stage label, not a release version)
 
-MVP 2 builds on the original MVP 1 implementation with canonical game actions and resignation, accepted-action recording and replay, validated private archives, view-based legal-move guidance, and reproducible deployment randomization. The original implementation also includes core rules and setup validation, the versioned privacy-preserving protocol, hot-seat/network TUI, authoritative room server, shared client layer, and native desktop and browser reference clients. These milestone labels record implementation scope; they do not promise equal feature maturity across clients or imply product completeness.
+MVP 3 builds on the MVP 2 engine with versioned saved formations in the browser and player-specific completed-match history delivery. MVP 2 added canonical game actions and resignation, accepted-action recording and replay, validated private archives, view-based legal-move guidance, and reproducible deployment randomization. The original implementation also includes core rules and setup validation, the versioned privacy-preserving protocol, hot-seat/network TUI, authoritative room server, shared client layer, and native desktop and browser reference clients. These milestone labels record implementation scope; they do not promise equal feature maturity across clients or imply product completeness.
 
 This document describes the current architecture of the Game of the Generals (Salpakan) project. It follows the twelve-section arc42 structure, adapted to the size and needs of this workspace.
 
@@ -71,9 +71,9 @@ Out of scope for the current architecture are durable room storage, an AI oppone
 | Crate or component | Responsibility | Main dependencies |
 | --- | --- | --- |
 | `gotg-core` | Piece and board types, roster and deployment validation, combat, canonical action transitions including resignation, accepted-action recording and replay, validated private archives, view-based legal-move guidance, and player-view redaction. | Serde, `thiserror`; no I/O. |
-| `gotg-protocol` | Version 2 JSON client/server messages, including resignation, and protocol errors; re-exports domain view types. | `gotg-core`, Serde, `serde_json`. |
-| `gotg-client` | Shared setup and session model, including local and network resignation dispatch, client configuration, native transport support, platform-random and RNG-injected deployment, and player-view interaction guidance. | `gotg-core`, `gotg-protocol`. |
-| `gotg-server` | Room creation/joining, reconnect credentials, WebSocket transport, authoritative command processing, and per-player event delivery. | `gotg-core`, `gotg-protocol`, Axum, Tokio. |
+| `gotg-protocol` | Version 3 JSON client/server messages, including resignation and redacted completed-match histories, and protocol errors; re-exports domain view types. | `gotg-core`, Serde, `serde_json`. |
+| `gotg-client` | Shared setup and session model, including local and network resignation dispatch, validated retention of the assigned player's completed history, client configuration, native transport support, platform-random and RNG-injected deployment, and player-view interaction guidance. | `gotg-core`, `gotg-protocol`. |
+| `gotg-server` | Room creation/joining, reconnect credentials, WebSocket transport, authoritative command processing, and per-player event delivery, including a separate redacted history when a match ends. | `gotg-core`, `gotg-protocol`, Axum, Tokio. |
 | `gotg-tui` | Terminal rendering, keyboard/mouse controls, hot-seat handoff, and network client flow. | `gotg-client`, `gotg-core`, `gotg-protocol`, Ratatui, Crossterm. |
 | `gotg-desktop` | Native egui interface and piece-art rendering for hot-seat and network play. | `gotg-client`, `gotg-protocol`, `gotg-assets`, eframe. |
 | `gotg-web` | `wasm-bindgen` API exposing a Rust web controller to JavaScript. | `gotg-client`, `gotg-protocol`, `wasm-bindgen`. |
@@ -121,8 +121,8 @@ The core API exposes `BoardState::pieces()` as arbiter-side data. Its callers mu
 1. A client creates a room through `POST /rooms`, or joins through `POST /rooms/{code}/join`; the server returns the assigned side and reconnect token.
 2. The client connects to `/rooms/{code}/ws` with that token and submits a complete private deployment.
 3. `RoomManager` validates each army. When both arrive, the server assigns piece IDs and creates a `GameRecorder`, which owns the live `BoardState` and versioned private action record. It sends a player-specific view to each connected player.
-4. On each command, the server validates protocol version 2 and applies the authenticated player's action through `GameRecorder::apply_action`, which appends only actions accepted by the core. Either player can resign regardless of turn; the server rejects actions after the match ends.
-5. If a challenge occurs, the server sends its result and removed opaque IDs, then sends each player a newly generated view.
+4. On each command, the server validates protocol version 3 and applies the authenticated player's action through `GameRecorder::apply_action`, which appends only actions accepted by the core. Either player can resign regardless of turn; the server rejects actions after the match ends.
+5. If a challenge occurs, the server sends its result and removed opaque IDs, then sends each player a newly generated view. When an action ends the match, the server independently derives and sends each connected player a `PublicGameHistory` for that player. The event includes no private record or initial deployment, and disconnected recipients receive nothing.
 6. Reconnect uses the room and token while the in-memory room still exists. Process restart loses current room state.
 
 ### Browser match
@@ -167,7 +167,7 @@ The board is 8 rows by 9 columns. Rows are numbered from White's home edge and c
 
 ### Protocol and configuration
 
-`gotg-protocol` wraps JSON messages with a numeric protocol version. Current clients and server use version 2, which adds resignation; version negotiation is not supported, so peers must use the same version. Shared client configuration accepts environment values and applicable command-line options; server bind address, CORS origins, and verbose logging use server-specific environment variables and options.
+`gotg-protocol` wraps JSON messages with a numeric protocol version. Current clients and server use version 3, which includes resignation and the player-specific completed-history event; version negotiation is not supported, so peers must use the same version. Shared client configuration accepts environment values and applicable command-line options; server bind address, CORS origins, and verbose logging use server-specific environment variables and options.
 
 ### Errors and observability
 
