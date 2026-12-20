@@ -1107,6 +1107,31 @@ mod tests {
     }
 
     #[test]
+    fn browser_practice_can_be_played_as_black_against_a_white_first_agent() {
+        let mut game = WebGame::new();
+        game.start_practice("black", "white", "practice", 1);
+        for row in 5..8 {
+            for col in 0..7 {
+                game.deploy(row, col);
+            }
+        }
+        game.continue_deployment();
+
+        assert_eq!(game.screen, Screen::Playing);
+        let state: serde_json::Value =
+            serde_json::from_str(&game.state_json()).expect("valid Black practice state");
+        assert_eq!(state["view"]["viewer"], "Black");
+        assert_eq!(state["intelligence_level"], "practice");
+        assert_eq!(state["intelligence_budget"], 1);
+        assert!(state["view"]["pieces"]
+            .as_array()
+            .expect("redacted Black player view")
+            .iter()
+            .filter(|piece| piece["owner"] == "White")
+            .all(|piece| piece["piece"]["visibility"] == "hidden"));
+    }
+
+    #[test]
     fn smart_deployment_rerolls_keep_manual_placements_and_require_acceptance() {
         let mut game = WebGame::new();
         game.start_practice("white", "white", "standard", 32);
@@ -1121,6 +1146,17 @@ mod tests {
         assert_eq!(first["candidate_ordinal"], 0);
         assert_eq!(first["placed"], 21);
         assert_eq!(first["deployment"].as_array().map(Vec::len), Some(21));
+        for placement in &manual {
+            assert!(first["deployment"].as_array().is_some_and(|pieces| {
+                pieces.iter().any(|piece| {
+                    piece["position"]
+                        == serde_json::json!({
+                            "row": placement.position.row,
+                            "col": placement.position.col,
+                        })
+                })
+            }));
+        }
 
         game.deploy(0, 2);
         assert_eq!(game.setup.deployments[0], manual);
@@ -1130,6 +1166,17 @@ mod tests {
         assert_eq!(second["candidate_ordinal"], 1);
         assert_eq!(second["deployment"].as_array().map(Vec::len), Some(21));
         assert_eq!(game.setup.deployments[0], manual);
+        for placement in &manual {
+            assert!(second["deployment"].as_array().is_some_and(|pieces| {
+                pieces.iter().any(|piece| {
+                    piece["position"]
+                        == serde_json::json!({
+                            "row": placement.position.row,
+                            "col": placement.position.col,
+                        })
+                })
+            }));
+        }
 
         game.discard_smart_deployment();
         assert!(game.smart_candidate.is_none());
