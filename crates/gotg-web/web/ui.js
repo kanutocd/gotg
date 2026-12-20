@@ -257,6 +257,12 @@ function renderMatchLibrary() {
 function render() {
   const current = state();
   if (current.phase !== "demo") stopAutoplayTimer();
+  document.querySelector(".brand p").textContent = current.phase === "demo"
+    ? "Two-agent local demo"
+    : "Salpakan · two-player hot-seat";
+  document.querySelector(".rule-note").textContent = current.phase === "demo"
+    ? "Both armies are visible in this local demo."
+    : "The other army stays unknown.";
   if (current.phase !== "deploy") selectedDeployment = null;
   if (current.phase !== "playing") selected = null;
   notice.textContent = current.notice;
