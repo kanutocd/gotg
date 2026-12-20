@@ -1,6 +1,6 @@
 # Engine Intelligence: Web and TUI Client Integration Plan
 
-> **PROPOSED — WEB FIRST, THEN TUI; TARGET: TBD (post-v0.2.0 candidate)**
+> **IN PROGRESS — PHASE 1 WEB IMPLEMENTATION IN PLACE; BROWSER VISUAL REVIEW PENDING; TARGET: TBD (post-v0.2.0 candidate)**
 >
 > This is a follow-up client integration plan. It describes neither implemented behavior nor a release commitment.
 
@@ -59,12 +59,12 @@ After the web path is stable, `gotg-tui` composes the same policy and runner API
 
 ## Implementation phases
 
-### Phase 1: Browser practice and smart deployment
+### Phase 1: Browser practice and smart deployment — Implementation in place; visual review pending
 
 - **Changes:** Add a browser-local choice between hot-seat and playing against intelligence. Expose level and finite budget selection. Add smart deployment preview, reroll, and accept to the browser controller/UI while preserving manual placements. Start the local practice runner only after the human deployment is accepted; generate a valid agent deployment through the existing policy.
 - **Dependencies:** Current intelligence policy and runner APIs; verify the Wasm package build with the new dependency.
-- **Acceptance criteria:** A player can complete a browser-local match against each policy level. Candidates pass core validation, require acceptance, and rerolls preserve manual placements. Human and agent actions go through `gotg-intelligence` and `gotg-core`. Existing hot-seat/network flows remain unchanged. The browser state sent to ordinary match rendering remains player-redacted.
-- **Verification:** Rust controller tests for mode transitions, seeded candidate repeatability, side selection, action legality, and masked human views; JS checks for preview/accept/reroll controls; `cargo check -p gotg-web --target wasm32-unknown-unknown`; browser manual review at desktop and narrow viewport sizes.
+- **Acceptance criteria:** Controller and browser UI paths are implemented for each policy level. Controller tests verify candidate validation and manual-placement preservation, accepted setup, legal human moves, agent replies, side selection, and redacted views. Browser UI contains preview/accept/reroll/discard controls. Existing hot-seat/network flows remain in their prior mode branches. Browser visual review at desktop and narrow viewport sizes is still pending, so rendered interaction is not yet confirmed.
+- **Verification:** `cargo test -p gotg-web` (13 tests), `cargo clippy -p gotg-web --all-targets -- -D warnings`, and `cargo check -p gotg-web --target wasm32-unknown-unknown` passed. `sh crates/gotg-web/build.sh` generated both browser and npm bindings; the declarations include the new practice and candidate methods. `node --check crates/gotg-web/web/ui.js` and `node crates/gotg-web/web/match-library.test.mjs` passed. CUA inventory reported no browser surface and the browser host unavailable, so desktop/narrow viewport visual review could not be performed.
 
 ### Phase 2: Browser agent autoplay demo
 
@@ -107,4 +107,4 @@ This plan requires no protocol or server release change. The web Wasm package ga
 
 ## Status updates
 
-**Proposed.** The desktop implementation is complete; this follow-up plan has not started. Implement the Web phases first, then decide whether to begin the TUI phase based on the browser result and release scope. Update [the architecture](architecture.md) only when delivered work changes durable system boundaries or decisions.
+Phase 1 controller and browser UI implementation is in place, but browser visual review remains outstanding. Phases 2 and 3 have not started. Complete the Web review, then decide whether to begin TUI based on the browser result and release scope. Update [the architecture](architecture.md) only when delivered work changes durable system boundaries or decisions.

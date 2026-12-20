@@ -2,7 +2,8 @@
 
 `gotg-web` provides the Rust/Wasm game controller used by the GotG browser
 client. Its `WebGame` type is exported to JavaScript with `wasm-bindgen` and
-supports local hot-seat play plus server-hosted sessions.
+supports local hot-seat play, local practice against intelligence, and
+server-hosted sessions.
 
 Published Rust crate: [gotg-web on crates.io](https://crates.io/crates/gotg-web).
 Published JavaScript/Wasm package:
@@ -30,6 +31,13 @@ const game = new WebGame();
 game.start("white");
 const state = JSON.parse(game.state_json());
 ```
+
+The repository browser demo also offers **Practice against intelligence**.
+Choose a side, first player, policy tier, and decision budget. During setup,
+preview a smart deployment, reroll it while preserving manual placements,
+accept it to start the match, or discard it and continue editing. The local
+agent receives only its own player view; browser match state exposes only the
+human's redacted view.
 
 For the repository's complete static demo, use `./crates/gotg-web/build.sh` from
 the workspace root. It also refreshes the generated files in `npm/pkg`, which

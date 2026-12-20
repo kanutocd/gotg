@@ -7,10 +7,12 @@ This file records released behavior and meaningful changes prepared for the next
 
 - Added the `gotg-intelligence` proposal and local-runner crate in implementation-plan Phases 1 and 2: reproducible deployments, player-safe move proposals, human-versus-intelligence practice, and local agent autoplay with both armies' ranks visible in the demo display.
 - Added `Practice`, `Standard`, and `Strong` policy presets in Phase 3. Standard adds formation coverage and rank-aware movement; Strong adds broader formation scoring and public challenge-outcome adjustments. All presets use finite candidate and recent-history budgets with player-safe inputs.
+- Added browser-local practice setup in `gotg-web`, with policy level and budget selection plus smart deployment preview, reroll, acceptance, and discard. Browser visual review remains pending.
 
 ### Implementation status
 
 - Phase 3 policy API, desktop tier selection, and a repeatable calibration procedure are implemented. Broader seeded runs and human playtesting remain; this entry does not claim the full feature plan is complete.
+- Web Phase 1 controller and browser UI implementation are in place and pass crate, Wasm, package-build, and JavaScript syntax checks; manual desktop/narrow viewport review remains pending.
 - Phase 2 desktop flows are implemented and have automated checks. Manual visual review remains an optional follow-up because no computer-use app surface was available during implementation.
 
 ## `0.2.0`
