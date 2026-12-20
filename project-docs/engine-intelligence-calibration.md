@@ -74,3 +74,42 @@ Strong,Strong,16,24,0,0,0
 This is a first mechanical check only. The mixed results and step-limited
 games do not establish an ordering between tiers; human playtests and more
 seeds are still needed before tuning or describing relative strength.
+
+## 100-seed follow-up run
+
+On 2026-12-21, the sweep was repeated with 100 seeds per ordered policy
+pairing, using the default budget of 32. The source revision was
+`4c96092d9aba279d1ec8f3b45527e543d7825b07`. This produces 200 games per
+ordered pairing (100 for each first-player choice), or 1,800 games total.
+
+Command:
+
+```sh
+cargo run -p gotg-intelligence --example calibrate -- 100
+```
+
+Raw output:
+
+```text
+seeds per side order: 100; candidate budget: 32
+white,black,white_wins,black_wins,draws,step_limited,policy_errors
+Practice,Practice,105,93,0,2,0
+Practice,Standard,76,124,0,0,0
+Practice,Strong,59,141,0,0,0
+Standard,Practice,118,82,0,0,0
+Standard,Standard,104,96,0,0,0
+Standard,Strong,84,114,0,2,0
+Strong,Practice,139,57,0,4,0
+Strong,Standard,93,104,0,3,0
+Strong,Strong,93,105,0,2,0
+```
+
+There were no policy errors or draws. Thirteen games reached the presentation
+step limit. The mixed ordered-pair outcomes and the self-play color splits do
+not establish a reliable tier ordering. Treat this as a larger mechanical
+repeatability and completion check, not as evidence of human performance or
+strategy quality.
+
+The human playtest procedure above has not been performed. It requires human
+observations about repeated or clearly poor choices; automated self-play
+cannot supply those observations.
