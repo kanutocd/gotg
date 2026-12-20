@@ -1,8 +1,8 @@
 # GotG Engine Feature Implementation Plan — MVP 3
 
-> **PHASE 2 IMPLEMENTED — TARGET: MVP 3**
+> **PHASE 3 IMPLEMENTATION DELIVERED — VALIDATION INCOMPLETE — TARGET: MVP 3**
 >
-> Phases 1 and 2 are implemented. Phase 3 remains proposed work, not implemented behavior or a release commitment. This plan follows the reusable structure in [the implementation plan template](implementation-plan-template.md).
+> Phases 1 and 2 are implemented. Phase 3 code is delivered, but its live completion-to-reload acceptance check remains outstanding. This plan does not imply a release commitment and follows the reusable structure in [the implementation plan template](implementation-plan-template.md).
 
 ## Goal
 
@@ -11,9 +11,9 @@ Give players a lightweight way to reuse their own formations and revisit complet
 ## Current codebase baseline
 
 - `gotg-core` validates deployments and provides `GameRecorder`, `GameRecord`, `GameArchive`, and player-specific `PublicGameHistory` projections. Private records and archives include both complete deployments and must not be sent to a player.
-- `gotg-server` owns active room recorders and emits player-specific views and public challenge results. Its room state is in memory. The protocol has no completed-history event, and clients do not have a match-library flow.
+- `gotg-server` owns active room recorders and emits player-specific views, public challenge results, and a redacted completed-history event. Its room state is in memory.
 - `gotg-client` now provides a versioned `SavedFormation` value that uses core setup validation for exact roster, unique square, bounds, and home-zone checks.
-- `gotg-web` now saves, loads, repositions, overwrites, and deletes formations in browser local storage. The local store is untrusted input and is validated before a formation is applied. Completed match histories are not yet persisted.
+- `gotg-web` saves, loads, repositions, overwrites, and deletes formations in browser local storage. It also stores validated player-specific completed histories and provides local listing, replay, and deletion. Browser storage is untrusted input.
 - The native TUI and desktop clients are independent reference clients. MVP 3 uses the web client as the first delivery target; it does not require native feature parity.
 - MVP 2 is complete and remains labeled complete. This proposal does not revise its scope or status.
 
@@ -117,11 +117,15 @@ Do not claim cloud backup or cross-device history. If persistence is cleared or 
 
 Phase 1 is implemented: saved formations use a versioned shared format, core-backed validation, local browser storage, and web controls for save, load, overwrite, and delete. A controller regression test verifies malformed JSON, unsupported versions, incomplete rosters, duplicate squares, and out-of-zone pieces are rejected without changing the active deployment.
 
-Phase 2 is implemented: protocol version 3 carries a redacted `CompletedHistory` event; the server derives independent histories for White and Black after every terminal action; and the shared client validates the history version, viewer, and terminal final view before retaining it. The Wasm controller exposes the received history as JSON for the later local match library.
+Phase 2 is implemented: protocol version 3 carries a redacted `CompletedHistory` event; the server derives independent histories for White and Black after every terminal action; and the shared client validates the history version, viewer, and terminal final view before retaining it. The Wasm controller exposes the received history as JSON for the local match library.
 
 Phase 1 verification passed: `cargo fmt --all -- --check`; focused client/web tests and Clippy; the Wasm web build; JavaScript syntax checking; and the browser flow for save, reload, select, overwrite, and delete. The stored payload contained only `format_version`, `name`, and the player's 21 pieces. A simulated storage quota error was shown to the player. Full-workspace tests and Clippy passed in a temporary copy using the checksum-matching `wgpu-core` crate archive because the local Cargo source for that dependency was corrupted; Clippy reported one upstream `wgpu-core` lint-expectation warning.
 
 Phase 2 verification passed: protocol serialization tests confirmed the version 3 envelope, replay contents, and hidden-rank redaction in every snapshot for each viewer. Server tests confirmed separate recipient histories and that a disconnected recipient neither receives another player's history nor prevents the connected player's resignation from completing. The web-controller test confirmed the received player-specific history is available as JSON. The affected protocol, client, web, and server crates passed their tests and Clippy checks.
+
+Phase 3 implementation is delivered: the browser stores completed player-specific histories in versioned local storage, validates records through the Wasm controller, lists outcomes and capture dates, and steps through recorded public views/events. Individual deletion is supported, and unsupported or corrupt records are skipped with a visible notice while other saved matches remain available. Full phase completion is pending the live completion-to-reload acceptance check.
+
+Phase 3 verification passed: `cargo fmt --all -- --check`, `cargo test -p gotg-web`, `cargo clippy -p gotg-web --all-targets -- -D warnings`, the Wasm browser build, and `node --check crates/gotg-web/web/ui.js`. Browser checks covered loading a valid history alongside a corrupt record, replaying backward and forward, deleting a saved record, and confirming local storage removal. The required two-player live completion-to-reload browser flow has not been confirmed, so that acceptance criterion remains unverified. `cargo test --workspace` was attempted but rustc 1.99.1 crashed internally while compiling the unrelated `image` dependency (borrow-checker index panic and SIGSEGV), before the suite ran.
 
 The full workspace test suite passed on Rust stable in a temporary copy after the sandbox blocked the server's local WebSocket listener. Full-workspace Clippy passed in the same copy; its only emitted warning is the upstream `wgpu-core` lint-expectation warning noted above. The temporary copy used the checksum-matching Cargo archive rather than the corrupted cached `wgpu-core` source.
 

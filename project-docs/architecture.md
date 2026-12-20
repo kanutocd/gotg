@@ -1,8 +1,8 @@
 # GotG Software Architecture
 
-**Implementation baseline: MVP 3, Phase 2 — Redacted completed-match delivery** (project-stage label, not a release version)
+**Implementation baseline: MVP 3, Phase 3 — Local match library and replay** (project-stage label, not a release version)
 
-MVP 3 builds on the MVP 2 engine with versioned saved formations in the browser and player-specific completed-match history delivery. MVP 2 added canonical game actions and resignation, accepted-action recording and replay, validated private archives, view-based legal-move guidance, and reproducible deployment randomization. The original implementation also includes core rules and setup validation, the versioned privacy-preserving protocol, hot-seat/network TUI, authoritative room server, shared client layer, and native desktop and browser reference clients. These milestone labels record implementation scope; they do not promise equal feature maturity across clients or imply product completeness.
+MVP 3 builds on the MVP 2 engine with versioned saved formations, player-specific completed-match history delivery, and a browser-local match library with replay. MVP 2 added canonical game actions and resignation, accepted-action recording and replay, validated private archives, view-based legal-move guidance, and reproducible deployment randomization. The original implementation also includes core rules and setup validation, the versioned privacy-preserving protocol, hot-seat/network TUI, authoritative room server, shared client layer, and native desktop and browser reference clients. These milestone labels record implementation scope; they do not promise equal feature maturity across clients or imply product completeness.
 
 This document describes the current architecture of the Game of the Generals (Salpakan) project. It follows the twelve-section arc42 structure, adapted to the size and needs of this workspace.
 
@@ -44,7 +44,7 @@ The main stakeholders are players, contributors maintaining the workspace, and R
 | White and Black players | Deploy pieces and submit moves, draw actions, and other supported game commands. |
 | Reference and third-party client applications | Render the board and collect player input using the published/shared crates and versioned protocol. In hot-seat play, they must mask the board during handoff. |
 | `gotg-server` | Creates and joins rooms, records accepted actions through the core, and sends side-specific views. |
-| Browser host JavaScript | Initializes the Wasm package and owns browser HTTP and WebSocket I/O. |
+| Browser host JavaScript | Initializes the Wasm package, owns browser HTTP and WebSocket I/O, and stores validated player-specific completed histories for local listing and replay. |
 | crates.io | Distributes the Rust crates and binaries. |
 | npmjs.com | Distributes the generated `@kanutocd/gotg-web` JS/Wasm package. |
 | GitHub Actions and GitHub Pages | Check the workspace, build documentation and browser demo, publish releases, and host the documentation/demo. |
@@ -159,7 +159,7 @@ Treat full board state, deployments, and reconnect tokens as private server/sess
 
 ### History and archives
 
-`GameRecorder` applies an action and records it only when the core accepts it. `GameRecord` can replay the initial setup and accepted actions and produce a player-specific redacted history. `GameArchive` is a versioned JSON format that restores only after deployment validation and full action replay; it contains hidden deployments and must be treated as private data. Server rooms keep their recorder only in memory: there is no durable room recovery or history endpoint.
+`GameRecorder` applies an action and records it only when the core accepts it. `GameRecord` can replay the initial setup and accepted actions and produce a player-specific redacted history. `GameArchive` is a versioned JSON format that restores only after deployment validation and full action replay; it contains hidden deployments and must be treated as private data. Server rooms keep their recorder only in memory: there is no durable room recovery or history endpoint. The browser stores only the completed redacted history delivered to its player, validates stored records through the Wasm controller, and replays the recorded public views and events; this local library is subject to browser profile storage availability and is not cloud backup.
 
 ### Coordinates and identifiers
 
