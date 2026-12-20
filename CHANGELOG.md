@@ -1,9 +1,8 @@
 # Changelog
 
-This file records released behavior and meaningful changes planned for the next release. `Unreleased` describes work present in the repository but not yet published. The current candidate for that release is `0.2.0`; the release number is not final until the release is prepared.
+This file records released behavior and meaningful changes prepared for the next release. The `0.2.0` entry is prepared but not published; it becomes a release when its matching `v0.2.0` tag is created and the release workflows complete.
 
-## Unreleased — candidate `0.2.0`
-
+## `0.2.0`
 ### Added
 
 - Canonical game actions, accepted-action recording, deterministic replay, validated private archives, and player-specific public match histories.
