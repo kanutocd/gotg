@@ -1784,6 +1784,7 @@ version = "0.2.0"
 dependencies = [
  "gotg-client",
  "gotg-core",
+ "gotg-intelligence",
  "gotg-protocol",
  "serde_json",
  "wasm-bindgen",

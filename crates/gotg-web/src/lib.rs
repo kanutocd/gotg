@@ -19,9 +19,12 @@ use gotg_client::{
     is_legal_move_destination, place_deployment_piece, randomize_deployment, ClientSession,
     ClientStatus, DeploymentError, HotSeatSetup, SavedFormation,
 };
+use gotg_core::{GameAction, PieceId, PlacedPiece};
+use gotg_intelligence::{CandidateBudget, IntelligenceLevel, PracticeMatch, PracticePolicy};
 use gotg_protocol::{
-    ChallengeResult, ClientCommand, CreateRoomRequest, MaskedPiece, Player, Position,
-    PublicGameHistory, ViewGameState, PROTOCOL_VERSION, PUBLIC_GAME_HISTORY_VERSION, ROSTER,
+    ChallengeResult, ClientCommand, CreateRoomRequest, DeploymentPiece, MaskedPiece, Player,
+    Position, PublicGameHistory, ViewGameState, PROTOCOL_VERSION, PUBLIC_GAME_HISTORY_VERSION,
+    ROSTER,
 };
 use wasm_bindgen::prelude::*;
 
@@ -48,6 +51,15 @@ pub struct WebGame {
     network_mode: bool,
     outgoing: Option<String>,
     last_deployment_player: Option<Player>,
+    practice_settings: Option<PracticeSettings>,
+    practice: Option<PracticeMatch>,
+}
+
+#[derive(Clone, Copy)]
+struct PracticeSettings {
+    human: Player,
+    level: IntelligenceLevel,
+    budget: CandidateBudget,
 }
 
 #[wasm_bindgen]
@@ -63,6 +75,8 @@ impl WebGame {
             network_mode: false,
             outgoing: None,
             last_deployment_player: None,
+            practice_settings: None,
+            practice: None,
         }
     }
 
@@ -91,6 +105,8 @@ impl WebGame {
         self.network_mode = false;
         self.outgoing = None;
         self.last_deployment_player = None;
+        self.practice_settings = None;
+        self.practice = None;
         self.setup.first_player = if first_player.eq_ignore_ascii_case("black") {
             Player::Black
         } else {
@@ -98,6 +114,42 @@ impl WebGame {
         };
         self.screen = Screen::Deploy(Player::White);
         self.notice = "Deploy White's army in rows 0–2.".into();
+    }
+
+    /// Starts a browser-local human-versus-intelligence setup.
+    ///
+    /// `human_side` and `first_player` accept `white` or `black`. `level` is
+    /// `practice`, `standard`, or `strong`; budget must be in the supported range.
+    pub fn start_practice(
+        &mut self,
+        human_side: &str,
+        first_player: &str,
+        level: &str,
+        budget: usize,
+    ) {
+        let Some(level) = parse_level(level) else {
+            self.notice = "Choose Practice, Standard, or Strong intelligence.".into();
+            return;
+        };
+        let Some(budget) = CandidateBudget::new(budget) else {
+            self.notice = "Choose a valid finite intelligence budget.".into();
+            return;
+        };
+        let human = parse_player(human_side);
+        self.setup.deployments = [Vec::with_capacity(21), Vec::with_capacity(21)];
+        self.setup.first_player = parse_player(first_player);
+        self.session = None;
+        self.network_mode = false;
+        self.outgoing = None;
+        self.last_deployment_player = None;
+        self.practice = None;
+        self.practice_settings = Some(PracticeSettings {
+            human,
+            level,
+            budget,
+        });
+        self.screen = Screen::Deploy(human);
+        self.notice = format!("Deploy {human:?}'s army to play against {level:?} intelligence.");
     }
 
     /// Starts a network session for the assigned player, ready to deploy.
@@ -113,6 +165,8 @@ impl WebGame {
         self.network_mode = true;
         self.setup.deployments = [Vec::with_capacity(21), Vec::with_capacity(21)];
         self.last_deployment_player = None;
+        self.practice_settings = None;
+        self.practice = None;
         self.session = Some(ClientSession::network(player));
         self.screen = Screen::Deploy(player);
         self.notice = format!("Connected as {player:?}. Deploy privately.");
@@ -387,16 +441,28 @@ impl WebGame {
             _ => "[]".into(),
         };
         let view = self
-            .session
+            .practice
             .as_ref()
-            .and_then(ClientSession::view)
-            .and_then(|view| serde_json::to_string(view).ok())
+            .map(PracticeMatch::human_view)
+            .or_else(|| self.session.as_ref().and_then(ClientSession::view).cloned())
+            .and_then(|view| serde_json::to_string(&view).ok())
             .unwrap_or_else(|| "null".into());
+        let practice = self.practice_settings.is_some();
+        let level = self.practice_settings.map(|settings| match settings.level {
+            IntelligenceLevel::Practice => "practice",
+            IntelligenceLevel::Standard => "standard",
+            IntelligenceLevel::Strong => "strong",
+        });
+        let budget = self
+            .practice_settings
+            .map(|settings| settings.budget.limit());
         format!(
-            "{{\"phase\":{},\"player\":{},\"setup_handoff\":{},\"placed\":{},\"next_piece\":{},\"deployment\":{},\"notice\":{},\"view\":{},\"network\":{}}}",
+            "{{\"phase\":{},\"player\":{},\"setup_handoff\":{},\"placed\":{},\"next_piece\":{},\"deployment\":{},\"notice\":{},\"view\":{},\"network\":{},\"practice\":{},\"intelligence_level\":{},\"intelligence_budget\":{}}}",
             json_string(phase), json_string(player), setup_handoff, placed,
             next_piece.map(|piece| json_string(&piece)).unwrap_or_else(|| "null".into()),
-            deployment, json_string(&self.notice), view, self.network_mode
+            deployment, json_string(&self.notice), view, self.network_mode, practice,
+            level.map(json_string).unwrap_or_else(|| "null".into()),
+            budget.map(|value| value.to_string()).unwrap_or_else(|| "null".into())
         )
     }
 
@@ -509,6 +575,52 @@ impl WebGame {
                 }
                 Err(error) => self.notice = format!("Could not encode deployment: {error}"),
             }
+        } else if let Some(settings) = self.practice_settings {
+            let agent = settings.human.opponent();
+            let candidate =
+                match PracticePolicy::with_level(0xA17E, settings.budget, settings.level)
+                    .deployment_candidate(agent, &[], 0)
+                {
+                    Ok(candidate) => candidate,
+                    Err(error) => {
+                        self.notice =
+                            format!("Could not generate intelligence deployment: {error}");
+                        return;
+                    }
+                };
+            let agent_deployment: Vec<_> = candidate
+                .placements
+                .iter()
+                .map(|placement| DeploymentPiece {
+                    piece: placement.piece,
+                    position: placement.position,
+                })
+                .collect();
+            let human_deployment = self.setup.deployments[player_index(settings.human)].clone();
+            let (white, black) = if settings.human == Player::White {
+                (human_deployment, agent_deployment)
+            } else {
+                (agent_deployment, human_deployment)
+            };
+            match PracticeMatch::new_with_level(
+                placed_pieces(Player::White, white),
+                placed_pieces(Player::Black, black),
+                self.setup.first_player,
+                settings.human,
+                0xA17E,
+                settings.budget,
+                settings.level,
+            ) {
+                Ok(practice) => {
+                    self.practice = Some(practice);
+                    self.screen = Screen::Playing;
+                    self.notice = "Local practice match started.".into();
+                    self.advance_practice_agent();
+                }
+                Err(error) => {
+                    self.notice = format!("Could not start local practice match: {error}");
+                }
+            }
         } else {
             self.screen = Screen::Handoff(player.opponent(), true);
             self.notice = format!(
@@ -539,6 +651,33 @@ impl WebGame {
     fn command(&mut self, command: ClientCommand) {
         if self.screen != Screen::Playing {
             self.notice = "The game is not ready for that action.".into();
+            return;
+        }
+        if let Some(practice) = self.practice.as_mut() {
+            let player = practice.human_view().viewer;
+            let action = match command {
+                ClientCommand::Move { from, to } => GameAction::Move { player, from, to },
+                ClientCommand::Resign => GameAction::Resign { player },
+                _ => {
+                    self.notice =
+                        "Draw offers are unavailable in local intelligence practice.".into();
+                    return;
+                }
+            };
+            match practice.human_action(action) {
+                Ok(transition) => {
+                    self.notice = match transition.challenge {
+                        Some(ChallengeResult::AttackerWins) => "Challenge: attacker wins.".into(),
+                        Some(ChallengeResult::DefenderWins) => "Challenge: defender wins.".into(),
+                        Some(ChallengeResult::BothEliminated) => {
+                            "Challenge: both pieces are eliminated.".into()
+                        }
+                        None => "Action accepted.".into(),
+                    };
+                    self.advance_practice_agent();
+                }
+                Err(error) => self.notice = error.to_string(),
+            }
             return;
         }
         let Some(session) = self.session.as_mut() else {
@@ -580,6 +719,45 @@ impl WebGame {
             Err(error) => self.notice = error.to_string(),
         }
     }
+
+    fn advance_practice_agent(&mut self) {
+        loop {
+            let Some(practice) = self.practice.as_mut() else {
+                return;
+            };
+            let view = practice.human_view();
+            match view.state {
+                ViewGameState::Finished(_) => {
+                    self.screen = Screen::Finished;
+                    return;
+                }
+                ViewGameState::InProgress { turn, .. } if turn != view.viewer => {
+                    match practice.agent_turn() {
+                        Ok(Some(transition)) => {
+                            self.notice = match transition.challenge {
+                                Some(ChallengeResult::AttackerWins) => {
+                                    "Intelligence challenge: attacker wins.".into()
+                                }
+                                Some(ChallengeResult::DefenderWins) => {
+                                    "Intelligence challenge: defender wins.".into()
+                                }
+                                Some(ChallengeResult::BothEliminated) => {
+                                    "Intelligence challenge: both pieces are eliminated.".into()
+                                }
+                                None => "Intelligence moved.".into(),
+                            };
+                        }
+                        Ok(None) => return,
+                        Err(error) => {
+                            self.notice = format!("Intelligence stopped: {error}");
+                            return;
+                        }
+                    }
+                }
+                _ => return,
+            }
+        }
+    }
 }
 
 impl Default for WebGame {
@@ -590,6 +768,37 @@ impl Default for WebGame {
 
 fn player_index(player: Player) -> usize {
     usize::from(player == Player::Black)
+}
+fn parse_player(value: &str) -> Player {
+    if value.eq_ignore_ascii_case("black") {
+        Player::Black
+    } else {
+        Player::White
+    }
+}
+fn parse_level(value: &str) -> Option<IntelligenceLevel> {
+    if value.eq_ignore_ascii_case("practice") {
+        Some(IntelligenceLevel::Practice)
+    } else if value.eq_ignore_ascii_case("standard") {
+        Some(IntelligenceLevel::Standard)
+    } else if value.eq_ignore_ascii_case("strong") {
+        Some(IntelligenceLevel::Strong)
+    } else {
+        None
+    }
+}
+fn placed_pieces(player: Player, deployment: Vec<DeploymentPiece>) -> Vec<PlacedPiece> {
+    let first_id = player_index(player) * ROSTER.len() + 1;
+    deployment
+        .into_iter()
+        .enumerate()
+        .map(|(index, piece)| PlacedPiece {
+            id: PieceId((first_id + index) as u32),
+            owner: player,
+            piece: piece.piece,
+            position: piece.position,
+        })
+        .collect()
 }
 fn player_name(player: Player) -> &'static str {
     if player == Player::White {
@@ -701,6 +910,78 @@ mod tests {
             .iter()
             .filter(|piece| piece.owner == Player::Black)
             .all(|piece| matches!(piece.piece, MaskedPiece::Hidden { .. })));
+    }
+
+    #[test]
+    fn browser_practice_starts_with_selected_tier_and_keeps_human_view_redacted() {
+        let mut game = WebGame::new();
+        game.start_practice("white", "black", "strong", 32);
+        assert_eq!(game.screen, Screen::Deploy(Player::White));
+        assert!(!game.network_mode);
+
+        for row in 0..3 {
+            for col in 0..7 {
+                game.deploy(row, col);
+            }
+        }
+        game.continue_deployment();
+
+        assert_eq!(game.screen, Screen::Playing);
+        let state: serde_json::Value =
+            serde_json::from_str(&game.state_json()).expect("valid practice state");
+        assert_eq!(state["practice"], true);
+        assert_eq!(state["network"], false);
+        assert_eq!(state["intelligence_level"], "strong");
+        assert_eq!(state["intelligence_budget"], 32);
+        assert_eq!(state["view"]["viewer"], "White");
+        assert!(state["view"]["pieces"]
+            .as_array()
+            .expect("redacted player view")
+            .iter()
+            .filter(|piece| piece["owner"] == "Black")
+            .all(|piece| piece["piece"]["visibility"] == "hidden"));
+        assert!(matches!(
+            state["view"]["state"].as_object().and_then(|state| state.get("InProgress")),
+            Some(turn) if turn["turn"] == "White"
+        ));
+
+        let view = game
+            .practice
+            .as_ref()
+            .expect("practice runner")
+            .human_view();
+        let action = view.pieces.iter().find_map(|piece| {
+            if piece.owner != Player::White || !matches!(piece.piece, MaskedPiece::Visible(_)) {
+                return None;
+            }
+            view.legal_move_destinations(piece.position)
+                .first()
+                .map(|target| (piece.position, target.position))
+        });
+        let (from, to) = action.expect("human has a legal move");
+        game.move_piece(from.row, from.col, to.row, to.col);
+        assert_eq!(game.screen, Screen::Playing);
+        let after_move: serde_json::Value =
+            serde_json::from_str(&game.state_json()).expect("valid state after agent reply");
+        assert_eq!(after_move["view"]["viewer"], "White");
+        assert!(after_move["view"]["pieces"]
+            .as_array()
+            .expect("player view remains redacted")
+            .iter()
+            .filter(|piece| piece["owner"] == "Black")
+            .all(|piece| piece["piece"]["visibility"] == "hidden"));
+    }
+
+    #[test]
+    fn browser_practice_rejects_unknown_levels_and_unbounded_budgets() {
+        let mut game = WebGame::new();
+        game.start_practice("white", "white", "expert", 32);
+        assert_eq!(game.screen, Screen::Setup);
+        assert!(game.practice_settings.is_none());
+
+        game.start_practice("white", "white", "practice", 257);
+        assert_eq!(game.screen, Screen::Setup);
+        assert!(game.practice_settings.is_none());
     }
 
     #[test]
