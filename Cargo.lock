@@ -1725,6 +1725,8 @@ dependencies = [
  "egui_extras",
  "gotg-assets",
  "gotg-client",
+ "gotg-core",
+ "gotg-intelligence",
  "gotg-protocol",
 ]
 

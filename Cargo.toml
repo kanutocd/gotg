@@ -27,3 +27,4 @@ gotg-core     = { path = "crates/gotg-core", version = "0.2.0" }
 gotg-assets   = { path = "crates/gotg-assets", version = "0.2.0" }
 gotg-protocol = { path = "crates/gotg-protocol", version = "0.2.0" }
 gotg-client   = { path = "crates/gotg-client", version = "0.2.0" }
+gotg-intelligence = { path = "crates/gotg-intelligence", version = "0.2.0" }

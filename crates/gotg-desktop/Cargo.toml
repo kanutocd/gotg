@@ -10,6 +10,8 @@ readme = "README.md"
 [dependencies]
 egui_extras             = { version = "0.38", default-features = false, features = ["svg"] }
 eframe                  = "0.38"
+gotg-core.workspace      = true
 gotg-assets.workspace   = true
 gotg-client.workspace   = true
+gotg-intelligence.workspace = true
 gotg-protocol.workspace = true

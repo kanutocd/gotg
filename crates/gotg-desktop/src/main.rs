@@ -5,6 +5,11 @@ use gotg_client::{
     ClientSession, ClientStartupMode, ClientStatus, DeploymentError, HotSeatSetup,
     NetworkConnection,
 };
+use gotg_core::{GameAction, PieceId, PlacedPiece};
+use gotg_intelligence::{
+    AutoplayMatch, CandidateBudget, DeploymentCandidate, ManualPlacement, PracticeMatch,
+    PracticePolicy, SpectatorFrame,
+};
 use gotg_protocol::{
     ChallengeResult, ClientCommand, MaskedPiece, Piece, Player, Position, ServerEvent,
     ViewGameState, ROSTER,
@@ -21,6 +26,13 @@ enum Screen {
     Waiting,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LocalMode {
+    HotSeat,
+    Practice(Player),
+    Demo,
+}
+
 struct GameApp {
     screen: Screen,
     setup: HotSeatSetup,
@@ -34,6 +46,15 @@ struct GameApp {
     room_code_input: String,
     network: Option<NetworkConnection>,
     startup_pending: bool,
+    local_mode: LocalMode,
+    smart_candidate: Option<DeploymentCandidate>,
+    smart_ordinal: u64,
+    smart_budget: usize,
+    local_practice: Option<PracticeMatch>,
+    autoplay: Option<AutoplayMatch>,
+    autoplay_running: bool,
+    autoplay_steps: usize,
+    autoplay_notice: String,
 }
 
 impl GameApp {
@@ -71,6 +92,15 @@ impl GameApp {
             startup_pending: config.startup_mode != ClientStartupMode::Interactive,
             config,
             network: None,
+            local_mode: LocalMode::HotSeat,
+            smart_candidate: None,
+            smart_ordinal: 0,
+            smart_budget: 32,
+            local_practice: None,
+            autoplay: None,
+            autoplay_running: false,
+            autoplay_steps: 0,
+            autoplay_notice: String::new(),
         }
     }
 
@@ -108,8 +138,150 @@ impl GameApp {
             } else {
                 self.notice = "Network connection closed before deployment was sent.".into();
             }
+        } else if let LocalMode::Practice(human) = self.local_mode {
+            let agent = human.opponent();
+            let candidate = PracticePolicy::new(0xA17E, CandidateBudget::default())
+                .deployment_candidate(agent, &[], 0);
+            match candidate {
+                Ok(candidate) => {
+                    let white = if human == Player::White {
+                        deployment_with_ids(human, &self.setup.deployments[0])
+                    } else {
+                        deployment_with_ids(Player::White, &candidate_deployment(&candidate))
+                    };
+                    let black = if human == Player::Black {
+                        deployment_with_ids(human, &self.setup.deployments[1])
+                    } else {
+                        deployment_with_ids(Player::Black, &candidate_deployment(&candidate))
+                    };
+                    match PracticeMatch::new(
+                        white,
+                        black,
+                        self.setup.first_player,
+                        human,
+                        0xA17E,
+                        CandidateBudget::default(),
+                    ) {
+                        Ok(mut game) => {
+                            let initial_agent_error = game.agent_turn().err();
+                            self.local_practice = Some(game);
+                            self.screen = Screen::Playing;
+                            self.notice = initial_agent_error.map_or_else(
+                                || "Local practice match started.".into(),
+                                |error| format!("Practice agent stopped: {error}"),
+                            );
+                        }
+                        Err(error) => {
+                            self.notice = format!("Could not start practice match: {error}")
+                        }
+                    }
+                }
+                Err(error) => self.notice = format!("Agent deployment failed: {error}"),
+            }
         } else {
             self.screen = Screen::Handoff(player.opponent(), true);
+        }
+    }
+
+    fn preview_smart_deployment(&mut self, player: Player) {
+        let army = &self.setup.deployments[usize::from(player == Player::Black)];
+        let manual: Vec<_> = army
+            .iter()
+            .map(|piece| ManualPlacement {
+                piece: piece.piece,
+                position: piece.position,
+            })
+            .collect();
+        let Some(budget) = CandidateBudget::new(self.smart_budget) else {
+            self.notice = "Choose a valid smartness budget.".into();
+            return;
+        };
+        let seed = 0x51A1;
+        match PracticePolicy::new(seed, budget).deployment_candidate(
+            player,
+            &manual,
+            self.smart_ordinal,
+        ) {
+            Ok(candidate) => {
+                self.smart_candidate = Some(candidate);
+                self.notice = format!(
+                    "Smart deployment preview {}. Review it, accept it, or ask for another.",
+                    self.smart_ordinal + 1
+                );
+            }
+            Err(error) => self.notice = format!("Could not generate deployment: {error}"),
+        }
+    }
+
+    fn reroll_smart_deployment(&mut self, player: Player) {
+        self.smart_ordinal = self.smart_ordinal.wrapping_add(1);
+        self.preview_smart_deployment(player);
+    }
+
+    fn accept_smart_deployment(&mut self, player: Player) {
+        let Some(candidate) = self.smart_candidate.take() else {
+            return;
+        };
+        self.setup.deployments[usize::from(player == Player::Black)] =
+            candidate_deployment(&candidate);
+        self.finish_deployment(player);
+    }
+
+    fn start_autoplay(&mut self) {
+        let white_candidate = PracticePolicy::new(101, CandidateBudget::default())
+            .deployment_candidate(Player::White, &[], 0);
+        let black_candidate = PracticePolicy::new(202, CandidateBudget::default())
+            .deployment_candidate(Player::Black, &[], 0);
+        let (Ok(white), Ok(black)) = (white_candidate, black_candidate) else {
+            self.notice = "Could not generate demo formations.".into();
+            return;
+        };
+        let game = AutoplayMatch::new(
+            deployment_with_ids(Player::White, &candidate_deployment(&white)),
+            deployment_with_ids(Player::Black, &candidate_deployment(&black)),
+            self.setup.first_player,
+            101,
+            202,
+            CandidateBudget::default(),
+        );
+        match game {
+            Ok(game) => {
+                self.autoplay = Some(game);
+                self.autoplay_running = false;
+                self.autoplay_steps = 0;
+                self.local_mode = LocalMode::Demo;
+                self.screen = Screen::Playing;
+                self.notice = "Agent demo ready. Step once or start autoplay.".into();
+            }
+            Err(error) => self.notice = format!("Could not start demo: {error}"),
+        }
+    }
+
+    fn autoplay_step(&mut self) {
+        if self.autoplay_steps >= 500 {
+            self.autoplay_running = false;
+            self.autoplay_notice =
+                "Demo paused at the 500-step presentation limit; this is not a game result.".into();
+            return;
+        }
+        let result = self.autoplay.as_mut().map(AutoplayMatch::step);
+        match result {
+            Some(Ok(step)) => {
+                self.autoplay_steps += 1;
+                self.autoplay_notice = format!("Step {}: {:#?}", self.autoplay_steps, step.actor);
+                if matches!(step.frame.state, ViewGameState::Finished(_)) {
+                    self.autoplay_running = false;
+                }
+            }
+            Some(Err(gotg_intelligence::MatchError::Finished)) => {
+                self.autoplay_running = false;
+                self.autoplay_notice = "Demo finished.".into();
+            }
+            Some(Err(error)) => {
+                self.autoplay_running = false;
+                self.autoplay_notice = format!("Demo stopped: {error}");
+            }
+            None => {}
         }
     }
 
@@ -202,6 +374,49 @@ impl GameApp {
     }
 
     fn command(&mut self, command: ClientCommand) {
+        if let Some(game) = self.local_practice.as_mut() {
+            let action = match command {
+                ClientCommand::Move { from, to } => GameAction::Move {
+                    player: game.human_view().viewer,
+                    from,
+                    to,
+                },
+                ClientCommand::OfferDraw => GameAction::OfferDraw {
+                    player: game.human_view().viewer,
+                },
+                ClientCommand::RespondDraw { accept } => GameAction::RespondDraw {
+                    player: game.human_view().viewer,
+                    accept,
+                },
+                ClientCommand::Resign => GameAction::Resign {
+                    player: game.human_view().viewer,
+                },
+                ClientCommand::Deploy { .. } => return,
+            };
+            match game.human_action(action) {
+                Ok(transition) => {
+                    self.notice = transition.challenge.map_or_else(
+                        || "Action accepted.".into(),
+                        |result| format!("Challenge: {result:?}"),
+                    );
+                    match game.agent_turn() {
+                        Ok(Some(agent_transition)) => {
+                            self.notice = agent_transition.challenge.map_or_else(
+                                || "Agent moved.".into(),
+                                |result| format!("Agent challenge: {result:?}"),
+                            );
+                        }
+                        Ok(None) => {}
+                        Err(error) => self.notice = format!("Agent stopped: {error}"),
+                    }
+                    if matches!(game.human_view().state, ViewGameState::Finished(_)) {
+                        self.screen = Screen::Finished;
+                    }
+                }
+                Err(error) => self.notice = error.to_string(),
+            }
+            return;
+        }
         if self
             .network
             .as_ref()
@@ -338,6 +553,15 @@ impl GameApp {
                             );
                         }
                     } else {
+                        painter.circle_filled(
+                            cell_rect.center(),
+                            (cell * 0.29).min(18.0),
+                            if *owner == Player::White {
+                                Color32::from_rgb(238, 232, 218)
+                            } else {
+                                Color32::from_rgb(48, 47, 44)
+                            },
+                        );
                         painter.text(
                             cell_rect.center(),
                             egui::Align2::CENTER_CENTER,
@@ -421,6 +645,11 @@ impl GameApp {
 impl eframe::App for GameApp {
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll_network();
+        if self.autoplay_running {
+            self.autoplay_step();
+            root.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(450));
+        }
         if self.startup_pending {
             self.startup_pending = false;
             match self.config.startup_mode {
@@ -469,7 +698,30 @@ impl eframe::App for GameApp {
                                 });
                         });
                         if ui.button("Begin local hot-seat").clicked() {
+                            self.local_mode = LocalMode::HotSeat;
                             self.screen = Screen::Deploy(Player::White);
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label("Practice as");
+                            let mut human = match self.local_mode {
+                                LocalMode::Practice(player) => player,
+                                _ => Player::White,
+                            };
+                            egui::ComboBox::from_id_salt("practice-side")
+                                .selected_text(format!("{human:?}"))
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(&mut human, Player::White, "White");
+                                    ui.selectable_value(&mut human, Player::Black, "Black");
+                                });
+                            if ui.button("Play against Practice intelligence").clicked() {
+                                self.local_mode = LocalMode::Practice(human);
+                                self.setup.deployments = [Vec::with_capacity(21), Vec::with_capacity(21)];
+                                self.smart_candidate = None;
+                                self.screen = Screen::Deploy(human);
+                            }
+                        });
+                        if ui.button("Watch two agents play").clicked() {
+                            self.start_autoplay();
                         }
                         ui.separator();
                         ui.label("Network match");
@@ -496,35 +748,26 @@ impl eframe::App for GameApp {
                     }
                     Screen::Deploy(player) => {
                         ui.horizontal_top(|ui| {
-                            let army =
-                                &self.setup.deployments[usize::from(player == Player::Black)];
-                            let cells: Vec<_> = army
-                                .iter()
-                                .map(|item| (item.position, player, Some(item.piece)))
-                                .collect();
+                            let player_index = usize::from(player == Player::Black);
+                            let displayed_army = self.smart_candidate.as_ref().map_or_else(
+                                || self.setup.deployments[player_index].clone(),
+                                candidate_deployment,
+                            );
+                            let cells: Vec<_> = displayed_army.iter().map(|item| (item.position, player, Some(item.piece))).collect();
                             if let Some(position) = self.board(ui, &cells, None, None).0 {
-                                match place_deployment_piece(
-                                    &mut self.setup.deployments,
-                                    player,
-                                    position,
-                                ) {
-                                    Err(DeploymentError::OutsideHome) => {
-                                        self.notice =
-                                            "Choose a square in your three home rows.".into()
-                                    }
-                                    Err(DeploymentError::Occupied) => {
-                                        self.notice =
-                                            "That square is occupied; choose an empty square."
-                                                .into()
-                                    }
-                                    Err(DeploymentError::Complete) => {}
-                                    Ok(piece) => {
-                                        let placed = self.setup.deployments
-                                            [usize::from(player == Player::Black)]
-                                        .len();
-                                        self.notice = format!("Placed {} of 21: {piece:?}", placed);
-                                        if placed == ROSTER.len() {
-                                            self.finish_deployment(player);
+                                if self.smart_candidate.is_some() {
+                                    self.notice = "Accept or reroll this preview before editing the manual setup.".into();
+                                } else {
+                                    match place_deployment_piece(&mut self.setup.deployments, player, position) {
+                                        Err(DeploymentError::OutsideHome) => self.notice = "Choose a square in your three home rows.".into(),
+                                        Err(DeploymentError::Occupied) => self.notice = "That square is occupied; choose an empty square.".into(),
+                                        Err(DeploymentError::Complete) => {}
+                                        Ok(piece) => {
+                                            let placed = self.setup.deployments[player_index].len();
+                                            self.notice = format!("Placed {} of 21: {piece:?}", placed);
+                                            if placed == ROSTER.len() && !matches!(self.local_mode, LocalMode::Practice(_)) {
+                                                self.finish_deployment(player);
+                                            }
                                         }
                                     }
                                 }
@@ -533,25 +776,58 @@ impl eframe::App for GameApp {
                             ui.vertical(|ui| {
                                 ui.heading(format!("{player:?} deployment"));
                                 ui.label("Your ranks remain hidden from the next player.");
-                                if ui.button("Randomize remaining pieces").clicked() {
+                                if self.smart_candidate.is_none() {
+                                    if ui.button("Randomize remaining pieces").clicked() {
                                     randomize_deployment(&mut self.setup.deployments, player);
                                     self.finish_deployment(player);
+                                    }
+                                    ui.separator();
+                                    ui.label("Smartness (candidate search budget)");
+                                    egui::ComboBox::from_id_salt("smart-budget")
+                                        .selected_text(match self.smart_budget {
+                                            1 => "Quick",
+                                            32 => "Balanced",
+                                            _ => "Thorough",
+                                        })
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(&mut self.smart_budget, 1, "Quick");
+                                            ui.selectable_value(&mut self.smart_budget, 32, "Balanced");
+                                            ui.selectable_value(&mut self.smart_budget, 128, "Thorough");
+                                        });
+                                    if ui.button("Preview smart deployment").clicked() {
+                                        self.preview_smart_deployment(player);
+                                    }
+                                    if matches!(self.local_mode, LocalMode::Practice(_))
+                                        && self.setup.deployments[player_index].len() == ROSTER.len()
+                                        && ui.button("Use manual deployment").clicked()
+                                    {
+                                        self.finish_deployment(player);
+                                    }
+                                } else {
+                                    ui.strong(format!("Preview candidate {}", self.smart_ordinal + 1));
+                                    if ui.button("Accept deployment").clicked() {
+                                        self.accept_smart_deployment(player);
+                                    }
+                                    if ui.button("Show another candidate").clicked() {
+                                        self.reroll_smart_deployment(player);
+                                    }
+                                    if ui.button("Discard preview and keep editing").clicked() {
+                                        self.smart_candidate = None;
+                                    }
                                 }
                                 ui.separator();
-                                if let Some(piece) = ROSTER.get(
-                                    self.setup.deployments[usize::from(player == Player::Black)]
-                                        .len(),
-                                ) {
-                                    ui.label("Next piece");
-                                    if let Some(texture) = self.textures.get(&(player, *piece)) {
-                                        ui.image((texture.id(), Vec2::new(150.0, 100.0)));
+                                if self.smart_candidate.is_none() {
+                                    if let Some(piece) = ROSTER.get(self.setup.deployments[player_index].len()) {
+                                        ui.label("Next piece");
+                                        if let Some(texture) = self.textures.get(&(player, *piece)) {
+                                            ui.image((texture.id(), Vec2::new(150.0, 100.0)));
+                                        }
+                                        ui.strong(format!("{piece:?}"));
                                     }
-                                    ui.strong(format!("{piece:?}"));
                                 }
                                 ui.label(format!(
                                     "Placed: {}/21",
-                                    self.setup.deployments[usize::from(player == Player::Black)]
-                                        .len()
+                                    displayed_army.len()
                                 ));
                                 ui.label(&self.notice);
                             });
@@ -583,8 +859,15 @@ impl eframe::App for GameApp {
                         });
                     }
                     Screen::Playing | Screen::Finished => {
-                        if let Some(view) =
-                            self.session.as_ref().and_then(ClientSession::view).cloned()
+                        if matches!(self.local_mode, LocalMode::Demo) {
+                            if let Some(frame) = self.autoplay.as_ref().map(AutoplayMatch::frame) {
+                                draw_autoplay_frame(self, ui, frame);
+                            }
+                        } else if let Some(view) = self
+                            .local_practice
+                            .as_ref()
+                            .map(PracticeMatch::human_view)
+                            .or_else(|| self.session.as_ref().and_then(ClientSession::view).cloned())
                         {
                             let pieces: Vec<_> = view
                                 .pieces
@@ -644,22 +927,22 @@ impl eframe::App for GameApp {
                                     match state {
                                         ViewGameState::InProgress { turn, pending_draw } => {
                                             ui.label(format!("{turn:?} to move"));
-                                            if let Some(offerer) = pending_draw {
-                                                ui.label(format!("{offerer:?} offered a draw."));
-                                                ui.horizontal(|ui| {
-                                                    if ui.button("Accept").clicked() {
-                                                        self.command(ClientCommand::RespondDraw {
-                                                            accept: true,
-                                                        });
-                                                    }
-                                                    if ui.button("Decline").clicked() {
-                                                        self.command(ClientCommand::RespondDraw {
-                                                            accept: false,
-                                                        });
-                                                    }
-                                                });
-                                            } else if ui.button("Offer draw").clicked() {
-                                                self.command(ClientCommand::OfferDraw);
+                                            if self.local_practice.is_none() {
+                                                if let Some(offerer) = pending_draw {
+                                                    ui.label(format!("{offerer:?} offered a draw."));
+                                                    ui.horizontal(|ui| {
+                                                        if ui.button("Accept").clicked() {
+                                                            self.command(ClientCommand::RespondDraw { accept: true });
+                                                        }
+                                                        if ui.button("Decline").clicked() {
+                                                            self.command(ClientCommand::RespondDraw { accept: false });
+                                                        }
+                                                    });
+                                                } else if ui.button("Offer draw").clicked() {
+                                                    self.command(ClientCommand::OfferDraw);
+                                                }
+                                            } else {
+                                                ui.label("Draw offers are unavailable in the Practice policy.");
                                             }
                                             if self.confirm_resignation {
                                                 ui.label("Resign from this match?");
@@ -694,6 +977,82 @@ impl eframe::App for GameApp {
                 }
             });
     }
+}
+
+fn candidate_deployment(candidate: &DeploymentCandidate) -> Vec<gotg_protocol::DeploymentPiece> {
+    candidate
+        .placements
+        .iter()
+        .map(|placement| gotg_protocol::DeploymentPiece {
+            piece: placement.piece,
+            position: placement.position,
+        })
+        .collect()
+}
+
+fn deployment_with_ids(
+    player: Player,
+    deployment: &[gotg_protocol::DeploymentPiece],
+) -> Vec<PlacedPiece> {
+    let start_id = if player == Player::White { 1 } else { 1001 };
+    deployment
+        .iter()
+        .enumerate()
+        .map(|(index, piece)| PlacedPiece {
+            id: PieceId(start_id + index as u32),
+            owner: player,
+            piece: piece.piece,
+            position: piece.position,
+        })
+        .collect()
+}
+
+fn draw_autoplay_frame(app: &mut GameApp, ui: &mut egui::Ui, frame: SpectatorFrame) {
+    let pieces: Vec<_> = frame
+        .pieces
+        .iter()
+        .map(|piece| (piece.position, piece.owner, None))
+        .collect();
+    ui.horizontal_top(|ui| {
+        let _ = app.board(ui, &pieces, None, None);
+        ui.add_space(20.0);
+        ui.vertical(|ui| {
+            ui.heading("Intelligence demo");
+            ui.label("Spectator view: all ranks are hidden.");
+            if let ViewGameState::InProgress { turn, .. } = frame.state {
+                ui.label(format!("{turn:?} agent to move"));
+            }
+            ui.horizontal(|ui| {
+                if app.autoplay_running {
+                    if ui.button("Pause").clicked() {
+                        app.autoplay_running = false;
+                    }
+                } else if ui.button("Play").clicked() {
+                    app.autoplay_running = true;
+                }
+                if ui.button("Step").clicked() {
+                    app.autoplay_step();
+                }
+                if ui.button("Stop demo").clicked() {
+                    app.autoplay_running = false;
+                    app.autoplay = None;
+                    app.local_mode = LocalMode::HotSeat;
+                    app.screen = Screen::FirstTurn;
+                }
+            });
+            if let Some(transition) = frame.last_transition {
+                if let Some(challenge) = transition.challenge {
+                    ui.label(format!("Public challenge result: {challenge:?}"));
+                }
+                if let Some(result) = transition.game_over {
+                    ui.heading(format!("Game over: {result:?}"));
+                    app.autoplay_running = false;
+                }
+            }
+            ui.label(format!("Steps: {} / 500", app.autoplay_steps));
+            ui.label(&app.autoplay_notice);
+        });
+    });
 }
 
 fn main() -> eframe::Result {
