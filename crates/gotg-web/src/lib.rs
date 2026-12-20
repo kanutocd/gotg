@@ -1054,6 +1054,7 @@ mod tests {
         assert_eq!(state["network"], false);
         assert_eq!(state["intelligence_level"], "strong");
         assert_eq!(state["intelligence_budget"], 32);
+        assert!(game.take_outgoing().is_empty());
         assert_eq!(state["view"]["viewer"], "White");
         assert!(state["view"]["pieces"]
             .as_array()
@@ -1085,6 +1086,7 @@ mod tests {
         assert_eq!(game.screen, Screen::Playing);
         let after_move: serde_json::Value =
             serde_json::from_str(&game.state_json()).expect("valid state after agent reply");
+        assert!(game.take_outgoing().is_empty());
         assert_eq!(after_move["view"]["viewer"], "White");
         assert!(after_move["view"]["pieces"]
             .as_array()
