@@ -1,8 +1,8 @@
 # GotG Engine Feature Implementation Plan — MVP 3
 
-> **IN PROGRESS — TARGET: MVP 3, PHASE 1**
+> **PHASE 1 IMPLEMENTED — TARGET: MVP 3**
 >
-> Phase 1 implementation has begun. The later phases remain proposed work, not implemented behavior or a release commitment. This plan follows the reusable structure in [the implementation plan template](implementation-plan-template.md).
+> Phase 1 is implemented. The later phases remain proposed work, not implemented behavior or a release commitment. This plan follows the reusable structure in [the implementation plan template](implementation-plan-template.md).
 
 ## Goal
 
@@ -61,7 +61,7 @@ The history event should carry replay data sufficient to render the public views
 
 ### Phase 1: Saved formation format and web storage
 
-**Status: Implementation delivered; browser interaction verification remains outstanding.**
+**Status: Implemented.**
 
 - **Changes:** Define a versioned formation JSON shape containing a display name and the player's own deployment. Add validation on load/use, local browser persistence, and web controls to save the current complete deployment, choose a saved formation, overwrite it, and delete it. Allow export/import only if it can use the same validated format without expanding the UI flow substantially.
 - **Dependencies:** None. Reuse existing roster and setup validation.
@@ -113,6 +113,8 @@ Do not claim cloud backup or cross-device history. If persistence is cleared or 
 
 ## Status updates
 
-Phase 1 now has a versioned shared format, core-backed validation, web storage controls, and Rust tests for validation and controller flows. `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` have passed, along with the focused client/web checks, Wasm check, JavaScript syntax check, and web build. The browser acceptance flow for save/reload/select/overwrite/delete still needs an interactive browser run before Phase 1 can be marked complete.
+Phase 1 is implemented: saved formations use a versioned shared format, core-backed validation, local browser storage, and web controls for save, load, overwrite, and delete. A controller regression test verifies malformed JSON, unsupported versions, incomplete rosters, duplicate squares, and out-of-zone pieces are rejected without changing the active deployment.
+
+Verification passed: `cargo fmt --all -- --check`; focused client/web tests and Clippy; the Wasm web build; JavaScript syntax checking; and the browser flow for save, reload, select, overwrite, and delete. The stored payload contained only `format_version`, `name`, and the player's 21 pieces. A simulated storage quota error was shown to the player. Full-workspace tests and Clippy passed in a temporary copy using the checksum-matching `wgpu-core` crate archive because the local Cargo source for that dependency was corrupted; Clippy reported one upstream `wgpu-core` lint-expectation warning.
 
 Update this status and phase progress during delivery. Mark a phase implemented only after every in-scope acceptance criterion and verification has passed. Update [the architecture](architecture.md) only if delivered behavior changes durable system boundaries or decisions.
