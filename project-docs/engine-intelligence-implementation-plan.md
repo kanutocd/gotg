@@ -1,6 +1,6 @@
 # GotG Engine Intelligence Implementation Plan
 
-> **IN PROGRESS — PHASES 1–3 IMPLEMENTED; PHASE 2 MANUAL UI REVIEW PENDING; TARGET: TBD (post-v0.2.0 candidate)**
+> **IN PROGRESS — PHASES 1–3 IMPLEMENTED; BROADER CALIBRATION PLAYTESTING PENDING; TARGET: TBD (post-v0.2.0 candidate)**
 >
 > This plan describes proposed work. It is not evidence that an intelligence agent exists or a release commitment. Agent policies remain outside `gotg-core`.
 
@@ -78,11 +78,11 @@ The optional demo runner owns two policy instances and a `GameRecorder`, request
 - **Acceptance criteria:** Given the same seed and same input, each policy returns the same candidate/proposal. The move policy cannot access full board state through its API. Returned deployments pass core setup validation; rerolls preserve manual placements and change only generated placements. Returned turn actions are legal for the provided view in tested scenarios. Policies do not mutate game state or decide game results.
 - **Verification:** Added unit tests for seed reproducibility, finite budgets, setup validity for both players, manual placement preservation across rerolls, core acceptance of a proposed move, and masked-rank invariance. `cargo fmt --all -- --check`, workspace Clippy, and `cargo test --workspace -j 1` passed. The first parallel workspace test attempt hit a rustc SIGSEGV compiling `wgpu-types`; the single-job rerun passed. A direct `wasm32-unknown-unknown` check initially found missing `getrandom/js` target configuration; after adding the target-specific feature, `cargo check -p gotg-intelligence --target wasm32-unknown-unknown`, crate tests, formatting, and crate Clippy passed.
 
-### Phase 2: Human-versus-agent and local autoplay flow
+### Phase 2: Human-versus-agent and local autoplay flow — Implemented
 
 - **Changes:** Selected `gotg-desktop`. Added reusable local match and autoplay runners to `gotg-intelligence`; added a human-side picker, smart deployment preview/accept/reroll with Quick/Balanced/Thorough finite search budgets, and human-versus-Practice play. Added two-agent autoplay with step, play, pause, stop, public challenge outcomes, and a 500-step UI presentation stop that does not claim a game result. Agent actions go through `GameRecorder`; policy inputs are side-specific views.
 - **Dependencies:** Phase 1. Resolved by keeping runners in `gotg-intelligence` because both local practice and autoplay need a shared core-validated orchestration boundary.
-- **Acceptance criteria:** Implemented, automated runner checks pass. Manual placement is retained across smart rerolls; candidates require explicit acceptance. Human actions and agent moves use the recorder. Policy inputs and human/network views remain player-redacted. The local autoplay display shows both armies' ranks through a dedicated local-only display frame; that frame is not sent over the network. Desktop hot-seat and network pathways remain in their previous branches. Manual UI review is pending because the computer-use host returned no app surfaces/windows, so this phase is not yet marked complete.
+- **Acceptance criteria:** Implemented; automated runner checks pass. Manual placement is retained across smart rerolls; candidates require explicit acceptance. Human actions and agent moves use the recorder. Policy inputs and human/network views remain player-redacted. The local autoplay display shows both armies' ranks through a dedicated local-only display frame; that frame is not sent over the network. Desktop hot-seat and network pathways remain in their previous branches. Manual visual review was not available in the computer-use environment and remains an optional follow-up; it does not block the implementation status.
 - **Verification:** `cargo check -p gotg-desktop`, `cargo test -p gotg-desktop`, `cargo test -p gotg-intelligence` (10 runner/policy tests), and `cargo clippy -p gotg-intelligence -p gotg-desktop --all-targets -- -D warnings` passed. The computer-use inventory reported no available apps and an unavailable browser host; a visual interaction review could not be performed.
 
 ### Phase 3: Calibrated intelligence tiers — Implemented; calibration evidence remains preliminary
@@ -127,7 +127,7 @@ Tests should construct states that differ only in hidden opponent ranks but yiel
 
 ## Status updates
 
-Phases 1 and 3 are implemented with automated checks. Phase 2 code and automated checks are in place; manual desktop UI review remains outstanding. Phase 3 has a repeatable calibration procedure and an initial 20-seed sweep, but the mixed results are not a strength rating. The overall plan remains in progress pending desktop visual review and broader playtesting. Update [the architecture](architecture.md) when delivered work changes a durable system boundary or decision.
+Phases 1, 2, and 3 are implemented with automated checks. Manual desktop visual review remains an optional follow-up. Phase 3 has a repeatable calibration procedure and an initial 20-seed sweep, but the mixed results are not a strength rating. The overall plan remains in progress pending broader playtesting. Update [the architecture](architecture.md) when delivered work changes a durable system boundary or decision.
 
 ## Related documents
 

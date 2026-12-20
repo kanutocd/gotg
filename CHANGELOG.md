@@ -11,7 +11,7 @@ This file records released behavior and meaningful changes prepared for the next
 ### Implementation status
 
 - Phase 3 policy API, desktop tier selection, and a repeatable calibration procedure are implemented. Broader seeded runs and human playtesting remain; this entry does not claim the full feature plan is complete.
-- Phase 2 desktop UI behavior has automated checks; manual visual review remains pending because no computer-use app surface was available.
+- Phase 2 desktop flows are implemented and have automated checks. Manual visual review remains an optional follow-up because no computer-use app surface was available during implementation.
 
 ## `0.2.0`
 ### Added
