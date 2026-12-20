@@ -26,15 +26,15 @@
 
 pub use gotg_core::{
     ChallengeResult, GameOverReason, MaskedPiece, Piece, PieceId, Player, PlayerView, Position,
-    ViewGameState, ViewPiece, ROSTER,
+    PublicGameHistory, ViewGameState, ViewPiece, PUBLIC_GAME_HISTORY_VERSION, ROSTER,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 /// Current version used by client and server message envelopes.
 ///
-/// Version 2 adds the resignation command and its public terminal result.
-pub const PROTOCOL_VERSION: u16 = 2;
+/// Version 3 adds the redacted completed-match history event.
+pub const PROTOCOL_VERSION: u16 = 3;
 /// One piece and its destination in a player's submitted deployment.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct DeploymentPiece {
@@ -113,6 +113,11 @@ pub enum ServerEvent {
         result: ChallengeResult,
         /// IDs removed by the challenge.
         removed: Vec<PieceId>,
+    },
+    /// Replay history projected for the receiving player only.
+    CompletedHistory {
+        /// Redacted history whose `viewer` must match the receiving player.
+        history: PublicGameHistory,
     },
     Error {
         /// Human-readable failure description.
@@ -227,7 +232,7 @@ mod tests {
     }
 
     #[test]
-    fn resignation_command_and_terminal_reason_round_trip_in_protocol_v2() {
+    fn resignation_command_and_terminal_reason_round_trip_in_protocol_v3() {
         let command = ClientMessage {
             version: PROTOCOL_VERSION,
             command: ClientCommand::Resign,
@@ -262,5 +267,81 @@ mod tests {
             .expect("serialize server message");
         assert_eq!(encoded["version"], PROTOCOL_VERSION);
         assert_eq!(encoded["event"]["type"], "deployment_required");
+    }
+
+    #[test]
+    fn completed_history_event_serializes_only_the_receivers_redacted_projection() {
+        use gotg_core::{GameAction, GameRecorder, PlacedPiece};
+
+        let placements = [Player::White, Player::Black]
+            .into_iter()
+            .flat_map(|owner| {
+                ROSTER
+                    .iter()
+                    .enumerate()
+                    .map(move |(piece_index, piece)| PlacedPiece {
+                        id: PieceId(
+                            (piece_index + usize::from(owner == Player::Black) * 21) as u32,
+                        ),
+                        owner,
+                        piece: *piece,
+                        position: Position {
+                            row: if owner == Player::White {
+                                (piece_index / 7) as u8
+                            } else {
+                                5 + (piece_index / 7) as u8
+                            },
+                            col: (piece_index % 7) as u8,
+                        },
+                    })
+            })
+            .collect();
+        let mut recorder = GameRecorder::new(placements, Player::White).expect("valid setup");
+        recorder
+            .apply_action(GameAction::Resign {
+                player: Player::Black,
+            })
+            .expect("resignation finishes the game");
+
+        for viewer in [Player::White, Player::Black] {
+            let history = recorder
+                .record()
+                .public_history(viewer)
+                .expect("valid public history");
+            let message = ServerMessage::new(ServerEvent::CompletedHistory { history });
+            let encoded = serde_json::to_value(&message).expect("serialize completed history");
+            let history_json = &encoded["event"]["history"];
+
+            assert_eq!(encoded["version"], PROTOCOL_VERSION);
+            assert_eq!(encoded["event"]["type"], "completed_history");
+            assert_eq!(
+                history_json["viewer"],
+                serde_json::to_value(viewer).unwrap()
+            );
+            assert_eq!(history_json["events"].as_array().unwrap().len(), 1);
+            assert!(history_json.get("initial_pieces").is_none());
+            assert!(history_json.get("record").is_none());
+
+            for snapshot in std::iter::once(&history_json["initial_view"])
+                .chain(
+                    history_json["events"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|event| &event["view"]),
+                )
+                .chain(std::iter::once(&history_json["final_view"]))
+            {
+                for piece in snapshot["pieces"].as_array().unwrap() {
+                    if piece["owner"] != serde_json::to_value(viewer).unwrap() {
+                        assert_eq!(piece["piece"]["visibility"], "hidden");
+                        assert!(piece["piece"]["piece"].get("rank").is_none());
+                    }
+                }
+            }
+
+            let decoded: ServerMessage = serde_json::from_value(encoded).expect("decode event");
+            assert_eq!(decoded, message);
+        }
     }
 }

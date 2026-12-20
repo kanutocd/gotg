@@ -35,11 +35,14 @@ Ok(())
 ```
 
 Messages carry a top-level protocol version. The current `PROTOCOL_VERSION` is
-2; it adds the resignation command and terminal result. `ClientMessage::decode`
+3; it includes resignation and the redacted completed-history event.
+`ClientMessage::decode`
 rejects unsupported versions and invalid JSON. There is no version negotiation,
 so clients and servers must use the same protocol version. Servers validate
 every command against authoritative game state. A `ServerEvent::View` contains
 only the receiving player's redacted view. Challenge events report outcomes
-and removed piece IDs, not hidden ranks.
+and removed piece IDs, not hidden ranks. A `ServerEvent::CompletedHistory`
+contains a `PublicGameHistory` projection whose `viewer` must match its
+recipient; it contains no private initial deployment or authoritative record.
 
 See the generated [API documentation](https://docs.rs/gotg-protocol).

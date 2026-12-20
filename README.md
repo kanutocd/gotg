@@ -56,7 +56,7 @@ Create a room and choose the first player:
 ```sh
 curl -X POST http://localhost:3000/rooms \
   -H 'content-type: application/json' \
-  -d '{"version":2,"first_player":"White"}'
+  -d '{"version":3,"first_player":"White"}'
 ```
 
 The response contains the room code and the creator's reconnect token. The second player joins with:
@@ -65,11 +65,11 @@ The response contains the room code and the creator's reconnect token. The secon
 curl -X POST http://localhost:3000/rooms/ROOM_CODE/join
 ```
 
-Both players connect to `ws://localhost:3000/rooms/ROOM_CODE/ws?token=RECONNECT_TOKEN`. Server messages use the versioned `{"version":2,"event":...}` envelope. The server and clients must use the same exact protocol version; version negotiation is not supported. Protocol version 2 includes resignation. A player first sends a deployment command with exactly their 21 pieces and valid home-zone positions:
+Both players connect to `ws://localhost:3000/rooms/ROOM_CODE/ws?token=RECONNECT_TOKEN`. Server messages use the versioned `{"version":3,"event":...}` envelope. The server and clients must use the same exact protocol version; version negotiation is not supported. Protocol version 3 includes resignation and delivers each participant a separate redacted completed-match history. A player first sends a deployment command with exactly their 21 pieces and valid home-zone positions:
 
 ```json
 {
-  "version": 2,
+  "version": 3,
   "command": {
     "type": "deploy",
     "pieces": [
