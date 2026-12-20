@@ -172,8 +172,9 @@ function renderDemo(current) {
   const status = frame.state.InProgress;
   const canAdvance = !current.demo_finished && !current.autoplay_step_limit_reached;
   const transition = frame.last_transition;
+  const actor = transition?.action?.Move?.player ?? "Agent";
   const eventText = transition
-    ? `Last move: ${transition.action.player} · ${transition.challenge ?? "no challenge"}`
+    ? `Last move: ${actor} · ${transition.challenge ?? "no challenge"}`
     : "No moves yet.";
   app.innerHTML = `<section class="match demo-match">
     <div class="board-wrap">${demoBoardMarkup(frame)}</div>
