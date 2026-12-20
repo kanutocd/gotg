@@ -68,20 +68,21 @@ function writeMatchLibrary(matches) {
 }
 function saveCompletedHistory() {
   const historyJson = game.completed_history_json();
-  if (!historyJson) return;
+  if (!historyJson) return false;
   const history = JSON.parse(game.validate_completed_history_json(historyJson));
   const key = JSON.stringify(history);
-  if (savedHistoryIds.has(key)) return;
+  if (savedHistoryIds.has(key)) return true;
   const { matches } = readMatchLibrary();
   if (matches.some((entry) => JSON.stringify(entry.history) === key)) {
     savedHistoryIds.add(key);
-    return;
+    return true;
   }
   const completedAt = new Date().toISOString();
   const id = `${Date.now()}-${history.viewer}-${Math.random().toString(36).slice(2)}`;
   matches.unshift({ id, completed_at: completedAt, viewer: history.viewer, history });
   writeMatchLibrary(matches);
   savedHistoryIds.add(key);
+  return true;
 }
 function selectedFormationIndex(select) {
   if (!select || select.value === "") return null;
@@ -390,8 +391,9 @@ function render() {
       let historyNotice = "";
       if (current.network) {
         try {
-          saveCompletedHistory();
-          historyNotice = "Your redacted match history was saved in this browser.";
+          historyNotice = saveCompletedHistory()
+            ? "Your redacted match history was saved in this browser."
+            : "Waiting for your redacted match history from the server…";
         } catch (problem) {
           historyNotice = `The match ended, but its history could not be saved: ${problem.message ?? String(problem)}`;
         }
