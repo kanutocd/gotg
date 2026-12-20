@@ -8,11 +8,19 @@ proposed actions through `gotg-core` or the appropriate session/server path.
 Policies receive only their side's `PlayerView` and public observations; they
 must not be given a complete `BoardState` or private archive.
 
-The initial `PracticePolicy` is a small heuristic with a finite candidate
-budget. Its deployment and move choices are reproducible from an explicit
-seed. Its heuristics are not canonical strategy advice or a guarantee of
-strength. The current deployment score favors a Flag on its own back row,
-then a corner, then adjacency to a Private. The current move score favors
-forward progress, gives a small preference to challenging an occupied square,
-and adds a small bonus for forward movement by the Flag. These are transparent
-starting hypotheses for later playtesting, not rules or proven best practices.
+`PracticePolicy` offers three explicit presets through
+`PracticePolicy::with_level`: `Practice`, `Standard`, and `Strong`. Every
+preset uses the same `CandidateBudget` cap and the same permitted information:
+the player's `PlayerView`, that player's own deployment input, and public
+challenge observations. The policies are reproducible from an explicit seed.
+
+- `Practice` favors back-row/corner Flag placement and a nearby Private; moves
+  favor forward progress and give a small challenge bonus.
+- `Standard` adds adjacent Spy protection, officer row coverage, modest
+  rank-aware movement, and discourages routine forward Flag moves.
+- `Strong` increases formation coverage, spreads senior officers across files,
+  and adjusts challenge appetite from the player's public challenge outcomes.
+
+These profiles are transparent heuristics for calibration, not canonical
+strategy advice or a guarantee of strength. They only propose actions and
+placements; core validation and transitions remain authoritative.

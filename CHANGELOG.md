@@ -2,6 +2,17 @@
 
 This file records released behavior and meaningful changes prepared for the next release. The `0.2.0` entry is prepared but not published; it becomes a release when its matching `v0.2.0` tag is created and the release workflows complete.
 
+## Unreleased
+### Added
+
+- Added the `gotg-intelligence` proposal and local-runner crate in implementation-plan Phases 1 and 2: reproducible deployments, player-safe move proposals, human-versus-intelligence practice, and rank-free agent autoplay demos.
+- Added `Practice`, `Standard`, and `Strong` policy presets in Phase 3. Standard adds formation coverage and rank-aware movement; Strong adds broader formation scoring and public challenge-outcome adjustments. All presets use a finite candidate budget and player-safe inputs.
+
+### Implementation status
+
+- Phase 3 policy API and crate-level scripted checks are implemented. Desktop tier selection and the multi-seed calibration procedure are still in progress; this entry does not claim the full feature plan is complete.
+- Phase 2 desktop UI behavior has automated checks; manual visual review remains pending because no computer-use app surface was available.
+
 ## `0.2.0`
 ### Added
 

@@ -23,6 +23,21 @@ pub struct CandidateBudget(usize);
 /// Largest candidate budget accepted by this crate.
 pub const MAX_CANDIDATE_LIMIT: usize = 256;
 
+/// Strategy profile used by both deployment and move proposals.
+///
+/// These are policy presets, not game rules or ratings. All profiles use the
+/// same player-visible inputs and candidate budget.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum IntelligenceLevel {
+    /// A simple forward-progress baseline.
+    #[default]
+    Practice,
+    /// Adds rank-aware positioning and basic formation structure.
+    Standard,
+    /// Adds public challenge-history adjustment and broader formation scoring.
+    Strong,
+}
+
 impl CandidateBudget {
     /// Creates a candidate budget if it is in `1..=MAX_CANDIDATE_LIMIT`.
     pub const fn new(limit: usize) -> Option<Self> {
@@ -118,6 +133,7 @@ pub enum IntelligenceError {
 pub struct PracticePolicy {
     seed: u64,
     budget: CandidateBudget,
+    level: IntelligenceLevel,
 }
 
 /// Board occupant for a spectator frame. It intentionally has no rank field.
@@ -335,7 +351,25 @@ fn spectator_frame(
 impl PracticePolicy {
     /// Creates the Practice policy with an explicit seed and candidate budget.
     pub const fn new(seed: u64, budget: CandidateBudget) -> Self {
-        Self { seed, budget }
+        Self {
+            seed,
+            budget,
+            level: IntelligenceLevel::Practice,
+        }
+    }
+
+    /// Creates a policy at the requested level with a finite candidate budget.
+    pub const fn with_level(seed: u64, budget: CandidateBudget, level: IntelligenceLevel) -> Self {
+        Self {
+            seed,
+            budget,
+            level,
+        }
+    }
+
+    /// Returns the policy level.
+    pub const fn level(self) -> IntelligenceLevel {
+        self.level
     }
 
     /// Returns the policy's candidate budget.
@@ -367,7 +401,7 @@ impl PracticePolicy {
                 .collect();
             validate_deployment(player, &core_placements)
                 .map_err(IntelligenceError::InvalidGeneratedDeployment)?;
-            let score = score_deployment(player, &candidate);
+            let score = score_deployment(player, &candidate, self.level);
             if score > best_score {
                 best_score = score;
                 best = Some(candidate);
@@ -387,13 +421,11 @@ impl PracticePolicy {
 
     /// Proposes a legal move using only the player's redacted view and public history.
     ///
-    /// The first baseline does not yet reason over event history; accepting the
-    /// history here gives later policies a public-only extension point. Candidate
-    /// generation and scoring never inspect hidden ranks.
+    /// Candidate generation and scoring use only visible ranks and public outcomes.
     pub fn choose_move(
         self,
         view: &PlayerView,
-        _public_history: &[PublicObservation],
+        public_history: &[PublicObservation],
     ) -> Result<GameAction, IntelligenceError> {
         let player = view.viewer;
         if !matches!(view.state, ViewGameState::InProgress { turn, pending_draw: None } if turn == player)
@@ -432,13 +464,31 @@ impl PracticePolicy {
 
         let best_score = candidates
             .iter()
-            .map(|(from, to, occupancy, rank)| score_move(player, *from, *to, *occupancy, *rank))
+            .map(|(from, to, occupancy, rank)| {
+                score_move(
+                    player,
+                    *from,
+                    *to,
+                    *occupancy,
+                    *rank,
+                    self.level,
+                    public_history,
+                )
+            })
             .max()
             .ok_or(IntelligenceError::NoLegalMove)?;
         let best: Vec<_> = candidates
             .into_iter()
             .filter(|(from, to, occupancy, rank)| {
-                score_move(player, *from, *to, *occupancy, *rank) == best_score
+                score_move(
+                    player,
+                    *from,
+                    *to,
+                    *occupancy,
+                    *rank,
+                    self.level,
+                    public_history,
+                ) == best_score
             })
             .collect();
         let mut rng = StdRng::seed_from_u64(mix_seed(self.seed, best_score as u64));
@@ -510,10 +560,11 @@ fn complete_candidate<R: Rng + ?Sized>(
         .collect()
 }
 
-fn score_deployment(player: Player, placements: &[CandidatePlacement]) -> i32 {
-    // Practice formation score: back-row Flag, corner concealment, then a
-    // nearby Private. Keep this simple and reviewable; it is not a claim of
-    // canonical or proven optimal play.
+fn score_deployment(
+    player: Player,
+    placements: &[CandidatePlacement],
+    level: IntelligenceLevel,
+) -> i32 {
     let back_row = if player == Player::White { 0 } else { 7 };
     let Some(flag) = placements
         .iter()
@@ -536,6 +587,52 @@ fn score_deployment(player: Player, placements: &[CandidatePlacement]) -> i32 {
             score += 1;
         }
     }
+    if level != IntelligenceLevel::Practice {
+        // Prefer a protected Flag and distribute officers across the home zone.
+        for placement in placements {
+            let distance = flag.position.row.abs_diff(placement.position.row)
+                + flag.position.col.abs_diff(placement.position.col);
+            if placement.piece == Piece::Spy && distance == 1 {
+                score += if level == IntelligenceLevel::Strong {
+                    4
+                } else {
+                    2
+                };
+            }
+        }
+        let officer_rows: std::collections::BTreeSet<_> = placements
+            .iter()
+            .filter(|placement| placement.piece != Piece::Private && placement.piece != Piece::Flag)
+            .map(|placement| placement.position.row)
+            .collect();
+        score += officer_rows.len() as i32
+            * if level == IntelligenceLevel::Strong {
+                3
+            } else {
+                1
+            };
+    }
+    if level == IntelligenceLevel::Strong {
+        // Avoid packing the strongest officers together; spread them across files.
+        let senior: Vec<_> = placements
+            .iter()
+            .filter(|placement| {
+                matches!(
+                    placement.piece,
+                    Piece::General5Star
+                        | Piece::General4Star
+                        | Piece::General3Star
+                        | Piece::General2Star
+                        | Piece::General1Star
+                        | Piece::Colonel
+                        | Piece::LtColonel
+                )
+            })
+            .collect();
+        let distinct_files: std::collections::BTreeSet<_> =
+            senior.iter().map(|p| p.position.col).collect();
+        score += distinct_files.len() as i32 * 2;
+    }
     score
 }
 
@@ -545,6 +642,8 @@ fn score_move(
     to: Position,
     occupancy: LegalMoveOccupancy,
     rank: Piece,
+    level: IntelligenceLevel,
+    history: &[PublicObservation],
 ) -> i32 {
     // Practice move score: forward progress plus small challenge and Flag
     // progress bonuses. Hidden defender ranks are never available here.
@@ -559,6 +658,35 @@ fn score_move(
     }
     if rank == Piece::Flag && forward > 0 {
         score += 1;
+    }
+    if level != IntelligenceLevel::Practice {
+        // Keep important ranks mobile; avoid exposing the Flag to routine advance.
+        score += match rank {
+            Piece::General5Star | Piece::General4Star | Piece::General3Star => 1,
+            Piece::Flag if forward > 0 => -3,
+            _ => 0,
+        };
+    }
+    if level == IntelligenceLevel::Strong && occupancy == LegalMoveOccupancy::Opponent {
+        // Use only the public side-relative challenge result. No rank inference is
+        // retained or required; past outcomes adjust appetite for another challenge.
+        let evidence: i32 = history
+            .iter()
+            .filter_map(|observation| {
+                let GameAction::Move { player: actor, .. } = observation.action else {
+                    return None;
+                };
+                if actor != player {
+                    return None;
+                }
+                match observation.challenge? {
+                    ChallengeResult::AttackerWins => Some(1),
+                    ChallengeResult::DefenderWins => Some(-1),
+                    ChallengeResult::BothEliminated => Some(0),
+                }
+            })
+            .sum();
+        score += evidence.clamp(-3, 3);
     }
     score
 }
@@ -702,8 +830,8 @@ mod tests {
             source: PlacementSource::Generated,
         }];
         assert!(
-            score_deployment(Player::White, &safe_flag)
-                > score_deployment(Player::White, &exposed_flag)
+            score_deployment(Player::White, &safe_flag, IntelligenceLevel::Practice)
+                > score_deployment(Player::White, &exposed_flag, IntelligenceLevel::Practice)
         );
         assert!(
             score_move(
@@ -712,14 +840,93 @@ mod tests {
                 Position { row: 2, col: 4 },
                 LegalMoveOccupancy::Empty,
                 Piece::Private,
+                IntelligenceLevel::Practice,
+                &[],
             ) > score_move(
                 Player::White,
                 Position { row: 1, col: 4 },
                 Position { row: 1, col: 3 },
                 LegalMoveOccupancy::Empty,
                 Piece::Private,
+                IntelligenceLevel::Practice,
+                &[],
             )
         );
+    }
+
+    #[test]
+    fn tiers_are_reproducible_and_keep_the_same_finite_budget() {
+        let budget = CandidateBudget::new(7).expect("valid finite budget");
+        for level in [
+            IntelligenceLevel::Practice,
+            IntelligenceLevel::Standard,
+            IntelligenceLevel::Strong,
+        ] {
+            let policy = PracticePolicy::with_level(123, budget, level);
+            assert_eq!(policy.level(), level);
+            assert_eq!(policy.budget().limit(), 7);
+            assert_eq!(
+                policy.deployment_candidate(Player::White, &[], 4),
+                policy.deployment_candidate(Player::White, &[], 4)
+            );
+        }
+    }
+
+    #[test]
+    fn stronger_move_tiers_apply_rank_and_public_history_evidence() {
+        let from = Position { row: 1, col: 4 };
+        let forward = Position { row: 2, col: 4 };
+        let practice = score_move(
+            Player::White,
+            from,
+            forward,
+            LegalMoveOccupancy::Empty,
+            Piece::Flag,
+            IntelligenceLevel::Practice,
+            &[],
+        );
+        let standard = score_move(
+            Player::White,
+            from,
+            forward,
+            LegalMoveOccupancy::Empty,
+            Piece::Flag,
+            IntelligenceLevel::Standard,
+            &[],
+        );
+        assert!(
+            standard < practice,
+            "Standard protects the Flag from routine advance"
+        );
+
+        let history = [PublicObservation {
+            action: GameAction::Move {
+                player: Player::White,
+                from: Position { row: 1, col: 0 },
+                to: Position { row: 2, col: 0 },
+            },
+            challenge: Some(ChallengeResult::DefenderWins),
+            removed: vec![PieceId(1)],
+        }];
+        let neutral = score_move(
+            Player::White,
+            from,
+            Position { row: 1, col: 5 },
+            LegalMoveOccupancy::Opponent,
+            Piece::Private,
+            IntelligenceLevel::Strong,
+            &[],
+        );
+        let history_adjusted = score_move(
+            Player::White,
+            from,
+            Position { row: 1, col: 5 },
+            LegalMoveOccupancy::Opponent,
+            Piece::Private,
+            IntelligenceLevel::Strong,
+            &history,
+        );
+        assert_eq!(history_adjusted, neutral - 1);
     }
 
     #[test]
