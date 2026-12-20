@@ -243,18 +243,23 @@ impl WebGame {
     ///
     /// Invalid or incompatible data leaves the current deployment unchanged.
     pub fn load_formation_json(&mut self, formation_json: &str) -> Result<(), JsValue> {
+        self.load_formation_json_inner(formation_json)
+            .map_err(|error| JsValue::from_str(&error))
+    }
+
+    fn load_formation_json_inner(&mut self, formation_json: &str) -> Result<(), String> {
         const MAX_FORMATION_JSON_BYTES: usize = 16 * 1024;
         if formation_json.len() > MAX_FORMATION_JSON_BYTES {
-            return Err(JsValue::from_str("Saved formation file is too large."));
+            return Err("Saved formation file is too large.".into());
         }
         let Screen::Deploy(player) = self.screen else {
-            return Err(JsValue::from_str("Deployment is not active."));
+            return Err("Deployment is not active.".into());
         };
         let formation: SavedFormation = serde_json::from_str(formation_json)
-            .map_err(|error| JsValue::from_str(&format!("Invalid saved formation: {error}")))?;
+            .map_err(|error| format!("Invalid saved formation: {error}"))?;
         formation
             .validate_for(player)
-            .map_err(|error| JsValue::from_str(&error.to_string()))?;
+            .map_err(|error| error.to_string())?;
         self.setup.deployments[player_index(player)] = formation.pieces().to_vec();
         self.last_deployment_player = Some(player);
         self.notice = format!(
@@ -684,6 +689,54 @@ mod tests {
                 pieces: edited.pieces().to_vec()
             }
         );
+    }
+
+    #[test]
+    fn invalid_saved_formations_do_not_change_the_active_deployment() {
+        let mut game = WebGame::new();
+        game.start_network("White");
+        game.random_deploy();
+        let original = game.setup.deployments[0].clone();
+        let saved = game
+            .save_formation_json("Opening")
+            .expect("complete deployment saves");
+
+        let mut unsupported_version: serde_json::Value =
+            serde_json::from_str(&saved).expect("saved JSON");
+        unsupported_version["format_version"] = serde_json::json!(2);
+
+        let mut incomplete: serde_json::Value = serde_json::from_str(&saved).expect("saved JSON");
+        incomplete["pieces"]
+            .as_array_mut()
+            .expect("pieces array")
+            .pop();
+
+        let mut duplicate_square: serde_json::Value =
+            serde_json::from_str(&saved).expect("saved JSON");
+        let first_position = duplicate_square["pieces"][0]["position"].clone();
+        duplicate_square["pieces"][1]["position"] = first_position;
+
+        let mut out_of_zone: serde_json::Value = serde_json::from_str(&saved).expect("saved JSON");
+        out_of_zone["pieces"][0]["position"]["row"] = serde_json::json!(4);
+
+        let invalid_formations = [
+            ("malformed JSON", "{".to_owned()),
+            ("unsupported version", unsupported_version.to_string()),
+            ("incomplete roster", incomplete.to_string()),
+            ("duplicate square", duplicate_square.to_string()),
+            ("out-of-zone piece", out_of_zone.to_string()),
+        ];
+
+        for (case, formation_json) in invalid_formations {
+            assert!(
+                game.load_formation_json_inner(&formation_json).is_err(),
+                "{case} should be rejected"
+            );
+            assert_eq!(
+                game.setup.deployments[0], original,
+                "{case} should not change the active deployment"
+            );
+        }
     }
 
     #[test]
