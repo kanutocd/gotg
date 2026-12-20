@@ -25,6 +25,7 @@ let roomCode = new URLSearchParams(window.location.search).get("room") ?? "";
 let showingMatchLibrary = false;
 let replayMatchId = null;
 let replayStep = 0;
+let autoplayTimer = null;
 
 await init();
 const game = new WebGame();
@@ -129,6 +130,75 @@ function boardMarkup(view, deployment, cursor = null, deploymentOwner = "White")
   }
   return `${html}</tbody></table>`;
 }
+function demoBoardMarkup(frame) {
+  const view = {
+    viewer: "Local demo",
+    pieces: frame.pieces.map((piece) => ({
+      id: piece.id,
+      owner: piece.owner,
+      position: piece.position,
+      piece: { visibility: "visible", piece: piece.rank },
+    })),
+  };
+  return boardMarkup(view, []);
+}
+function stopAutoplayTimer() {
+  if (autoplayTimer !== null) window.clearInterval(autoplayTimer);
+  autoplayTimer = null;
+}
+function startAutoplayTimer() {
+  if (autoplayTimer !== null) return;
+  autoplayTimer = window.setInterval(() => {
+    const current = state();
+    if (current.phase !== "demo" || current.demo_finished || current.autoplay_step_limit_reached) {
+      stopAutoplayTimer();
+      render();
+      return;
+    }
+    game.autoplay_step();
+    const next = state();
+    if (next.demo_finished || next.autoplay_step_limit_reached) stopAutoplayTimer();
+    render();
+  }, 450);
+}
+function renderDemo(current) {
+  const frame = current.demo_display;
+  if (!frame) {
+    stopAutoplayTimer();
+    app.innerHTML = '<section class="handoff"><h2>Demo unavailable</h2><p>The local display frame could not be loaded.</p><button id="stop-demo">Back to setup</button></section>';
+    app.querySelector("#stop-demo").addEventListener("click", () => { game.stop_autoplay(); render(); });
+    return;
+  }
+  const status = frame.state.InProgress;
+  const canAdvance = !current.demo_finished && !current.autoplay_step_limit_reached;
+  const transition = frame.last_transition;
+  const eventText = transition
+    ? `Last move: ${transition.action.player} · ${transition.challenge ?? "no challenge"}`
+    : "No moves yet.";
+  app.innerHTML = `<section class="match demo-match">
+    <div class="board-wrap">${demoBoardMarkup(frame)}</div>
+    <aside class="side-panel">
+      <h2>Watch two agents play</h2>
+      <p>Local demo: both armies and their ranks are visible. Neither agent receives this display frame.</p>
+      <p>White · ${escapeHtml(current.autoplay_levels?.[0] ?? "unknown")}<br/>Black · ${escapeHtml(current.autoplay_levels?.[1] ?? "unknown")}<br/>Decision budget · ${current.autoplay_budget}</p>
+      <p>${status ? `${status.turn} agent to move` : current.demo_finished ? "Game finished." : "Demo stopped."}</p>
+      <p>Steps · ${current.autoplay_steps} / ${current.autoplay_step_limit}</p>
+      <div class="controls">
+        ${autoplayTimer === null
+          ? `<button class="primary" id="play-demo" ${canAdvance ? "" : "disabled"}>Play</button>`
+          : '<button class="primary" id="pause-demo">Pause</button>'}
+        <button id="step-demo" ${autoplayTimer !== null || !canAdvance ? "disabled" : ""}>Step</button>
+        <button id="stop-demo">Stop demo</button>
+      </div>
+      <p class="notice" role="status">${escapeHtml(current.notice)}</p>
+      <p>${escapeHtml(eventText)}</p>
+    </aside>
+  </section>`;
+  app.querySelector("#play-demo")?.addEventListener("click", () => { startAutoplayTimer(); render(); });
+  app.querySelector("#pause-demo")?.addEventListener("click", () => { stopAutoplayTimer(); render(); });
+  app.querySelector("#step-demo").addEventListener("click", () => { game.autoplay_step(); render(); });
+  app.querySelector("#stop-demo").addEventListener("click", () => { stopAutoplayTimer(); game.stop_autoplay(); render(); });
+}
 function outcomeLabel(reason) {
   if (reason === "Draw") return "Draw";
   const [kind, details] = Object.entries(reason ?? {})[0] ?? ["Unknown", {}];
@@ -186,13 +256,14 @@ function renderMatchLibrary() {
 }
 function render() {
   const current = state();
+  if (current.phase !== "demo") stopAutoplayTimer();
   if (current.phase !== "deploy") selectedDeployment = null;
   if (current.phase !== "playing") selected = null;
   notice.textContent = current.notice;
   app.setAttribute("aria-busy", "false");
   if (showingMatchLibrary) { renderMatchLibrary(); return; }
   if (current.phase === "setup") {
-    app.innerHTML = `<section class="setup"><h2>Set up a match</h2><p>Choose hot-seat play, local practice against intelligence, or a server-hosted room.</p><div class="controls"><label>First move<select id="first-player"><option>White</option><option>Black</option></select></label><button class="primary" id="start">Local hot-seat</button></div><hr/><h3>Practice against intelligence</h3><div class="controls"><label>Play as<select id="practice-side"><option>White</option><option>Black</option></select></label><label>Intelligence level<select id="practice-level"><option value="practice">Practice</option><option value="standard">Standard</option><option value="strong">Strong</option></select></label><label>Decision budget<select id="practice-budget"><option value="1">Quick (1)</option><option value="32" selected>Balanced (32)</option><option value="128">Thorough (128)</option></select></label><button class="primary" id="start-practice">Start practice</button></div><hr/><h3>Network match</h3><div class="controls"><label>Server URL<input id="server-url" type="url" value="${escapeHtml(new URLSearchParams(window.location.search).get("server") ?? window.location.origin)}"/></label><button id="create-room">Create room</button></div><div class="controls"><label>Room code<input id="room-code" value="${escapeHtml(roomCode)}"/></label><button id="join-room">Join room</button></div><hr/><button id="show-match-library">Completed matches</button></section>`;
+    app.innerHTML = `<section class="setup"><h2>Set up a match</h2><p>Choose hot-seat play, local practice against intelligence, a two-agent demo, or a server-hosted room.</p><div class="controls"><label>First move<select id="first-player"><option>White</option><option>Black</option></select></label><button class="primary" id="start">Local hot-seat</button></div><hr/><h3>Practice against intelligence</h3><div class="controls"><label>Play as<select id="practice-side"><option>White</option><option>Black</option></select></label><label>Intelligence level<select id="practice-level"><option value="practice">Practice</option><option value="standard">Standard</option><option value="strong">Strong</option></select></label><label>Decision budget<select id="practice-budget"><option value="1">Quick (1)</option><option value="32" selected>Balanced (32)</option><option value="128">Thorough (128)</option></select></label><button class="primary" id="start-practice">Start practice</button></div><hr/><h3>Watch two agents play</h3><p>Both armies and their ranks are visible in this local demo.</p><div class="controls"><label>White intelligence<select id="demo-white-level"><option value="practice">Practice</option><option value="standard">Standard</option><option value="strong">Strong</option></select></label><label>Black intelligence<select id="demo-black-level"><option value="practice">Practice</option><option value="standard">Standard</option><option value="strong">Strong</option></select></label><label>Decision budget<select id="demo-budget"><option value="1">Quick (1)</option><option value="32" selected>Balanced (32)</option><option value="128">Thorough (128)</option></select></label><button class="primary" id="start-demo">Start demo</button></div><hr/><h3>Network match</h3><div class="controls"><label>Server URL<input id="server-url" type="url" value="${escapeHtml(new URLSearchParams(window.location.search).get("server") ?? window.location.origin)}"/></label><button id="create-room">Create room</button></div><div class="controls"><label>Room code<input id="room-code" value="${escapeHtml(roomCode)}"/></label><button id="join-room">Join room</button></div><hr/><button id="show-match-library">Completed matches</button></section>`;
     const requestedFirst = new URLSearchParams(window.location.search).get("first_player");
     if (requestedFirst?.toLowerCase() === "black") app.querySelector("#first-player").value = "Black";
     app.querySelector("#start").addEventListener("click", () => { game.start(app.querySelector("#first-player").value); render(); });
@@ -202,6 +273,15 @@ function render() {
         app.querySelector("#first-player").value,
         app.querySelector("#practice-level").value,
         Number(app.querySelector("#practice-budget").value),
+      );
+      render();
+    });
+    app.querySelector("#start-demo").addEventListener("click", () => {
+      game.start_autoplay(
+        app.querySelector("#first-player").value,
+        app.querySelector("#demo-white-level").value,
+        app.querySelector("#demo-black-level").value,
+        Number(app.querySelector("#demo-budget").value),
       );
       render();
     });
@@ -375,6 +455,8 @@ function render() {
     });
   } else if (current.phase === "waiting") {
     app.innerHTML = `<section class="handoff"><h2>Waiting for the other player</h2><p>Room code: <strong>${escapeHtml(roomCode)}</strong></p><p>${escapeHtml(current.notice)}</p></section>`;
+  } else if (current.phase === "demo") {
+    renderDemo(current);
   } else {
     const view = current.view;
     if (current.phase === "finished") {
