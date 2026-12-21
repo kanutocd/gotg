@@ -15,6 +15,20 @@ Choose who moves first, then deploy each army privately. Use the arrow keys and
 Enter to navigate; mouse click, drag and drop, and wheel navigation are also
 supported. The interface masks the board during player handoffs.
 
+## Local intelligence
+
+From the first-player screen, press `i` to practice against intelligence or
+`a` to watch two agents play. Practice lets you choose your side, policy level
+(`Practice`, `Standard`, or `Strong`), candidate budget, and first player.
+During deployment, `p` previews a smart deployment, `n` previews another
+candidate, `a` accepts it, and `x` discards it. Your manually placed pieces are
+kept while previewing candidates; `r` still randomizes the remaining pieces.
+
+In the two-agent demo, `p` starts or pauses playback, `s` advances one turn
+while paused, and `x` returns to setup. Both armies' ranks are visible only in
+this local demo. Playback stops at a presentation limit without declaring a
+game result.
+
 During a match, press `r` and confirm with `y` to resign. Press `d` to offer a
 draw; accept or decline a pending offer with `y` or `n`.
 

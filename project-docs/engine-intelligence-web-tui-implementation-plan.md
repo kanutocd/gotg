@@ -73,12 +73,12 @@ After the web path is stable, `gotg-tui` composes the same policy and runner API
 - **Acceptance criteria:** The demo advances reproducibly, both sides' pieces and ranks render, pause/step/stop work, and a 500-step presentation cap is not reported as a game result. Neither policy receives the full-rank display frame. Existing network rendering remains redacted.
 - **Verification:** cargo test -p gotg-web (15 tests) covers deterministic autoplay state and stepping, independently selected levels, full-rank display scoped to demo state, empty local protocol output, network mode without demo data, and the nonterminal 500-step cap. cargo clippy -p gotg-web --all-targets -- -D warnings, cargo fmt --all -- --check, and sh crates/gotg-web/build.sh passed; node --check crates/gotg-web/web/ui.js and node crates/gotg-web/web/match-library.test.mjs passed. Chrome review at 1440×1000 and 390×844 confirmed both armies' ranks render without narrow viewport overflow. Live controls confirmed one-step advancement, continuous Play, Pause holding the step count, Step while paused, and Stop returning to setup.
 
-### Phase 3: TUI intelligence flows
+### Phase 3: TUI intelligence flows — Implemented
 
 - **Changes:** Add a TUI-local choice for human-versus-agent and two-agent demo. Add level/budget controls, smart deployment preview/reroll/accept, human move flow, and autoplay controls using Ratatui/Crossterm conventions. Show both armies' ranks in the local demo view only.
 - **Dependencies:** Shared crate APIs and verified behavior from Phases 1 and 2; reuse behavior, not browser presentation.
 - **Acceptance criteria:** TUI users can play against all tiers and watch two agents; candidate acceptance and reroll preserve manual placements; both armies appear in autoplay; local human and network views retain their existing visibility boundaries.
-- **Verification:** TUI unit tests for input/state transitions and redaction; run under a PTY with narrow and wide terminal sizes; smoke-test hot-seat and network startup after the new mode is added.
+- **Verification:** `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` passed. The 14 TUI tests cover all policy levels for both human sides, redacted practice views, smart deployment preview/reroll/discard preservation, deterministic autoplay with both armies visible, the nonterminal step limit, and rendering at 80×24 and 120×40. PTY runs at 80×24 reached practice setup; a 120×40 run started and stepped the two-agent demo and stopped it. The existing network entry path displayed its expected connection error because no server was running. Existing hot-seat deployment/handoff regression tests passed.
 
 ## Compatibility and rollout
 
@@ -107,4 +107,4 @@ This plan requires no protocol or server release change. The web Wasm package ga
 
 ## Status updates
 
-Phases 1 and 2 are complete, including browser visual and interaction review. Phase 3 has not started. Update [the architecture](architecture.md) only when delivered work changes durable system boundaries or decisions.
+Phases 1 and 2 are complete, including browser visual and interaction review. Phase 3 implementation and verification are complete. Update [the architecture](architecture.md) only when delivered work changes durable system boundaries or decisions.
