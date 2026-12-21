@@ -1,6 +1,6 @@
 # Deployment Configuration Workflow Plan
 
-> **IN PROGRESS — PHASE 1 DESKTOP IMPLEMENTED; MANUAL REVIEW PENDING — TARGET: TBD**
+> **IN PROGRESS — PHASE 1 IMPLEMENTATION NEEDS FOLLOW-UP; MANUAL REVIEW PENDING — TARGET: TBD**
 >
 > This plan describes proposed behavior, not implemented behavior or a release commitment.
 
@@ -10,9 +10,9 @@ Give players in `gotg-desktop`, `gotg-web`, and `gotg-tui` one consistent deploy
 
 ## Current codebase baseline
 
-- `gotg-client` provides roster-aware manual placement and random completion helpers, plus the new UI-neutral `DeploymentDraft` operations for place/move/remove, remaining-piece fill, candidate application, and validated finalization.
+- `gotg-client` provides roster-aware manual placement and random completion helpers, plus UI-neutral `DeploymentDraft` operations for place/move/remove, remaining-piece fill, candidate application, and validated finalization. The current draft does not distinguish manually placed or manually adjusted pieces from automated placements; it preserves every existing placement during a fill.
 - `gotg-web` has an explicit Continue action after a complete deployment and permits moving deployed pieces. Random completion fills the remaining pieces. Smart deployment is exposed in practice mode; accepting its candidate submits the deployment immediately.
-- `gotg-desktop` advances hot-seat/network setup when manual placement reaches the complete roster and random completion also advances immediately. In practice, a complete manual layout has a separate Use manual deployment action. Accepting a smart candidate advances immediately.
+- `gotg-desktop` now keeps deployment drafts editable and has an explicit finalize action in hot-seat, network, and practice. It permits manual placement, moving/removing a placed piece, random fill, and smart candidate review. The current integration treats every existing placement as fixed during automation and does not ask for confirmation before removal, so it does not yet support rerolling generated pieces while preserving manual edits.
 - `gotg-tui` advances when manual placement or random completion reaches the full roster. Smart deployment is available in practice, and accepting its candidate starts the practice match immediately.
 - Deployment validity is checked through the existing client/core path. Network deployment is sent in the existing versioned `Deploy` command; the server remains authoritative.
 - See [the architecture](architecture.md) for crate boundaries, client ownership, and privacy invariants.
@@ -22,8 +22,9 @@ Give players in `gotg-desktop`, `gotg-web`, and `gotg-tui` one consistent deploy
 ### In scope
 
 - The same deployment draft semantics in local hot-seat, network, and practice against intelligence for all three reference clients.
-- Manual placement of unplaced pieces, repositioning of deployed pieces, and returning a deployed piece to the unplaced roster before finalization.
-- Random or smart completion of unplaced pieces while preserving all pieces already in the draft.
+- Manual placement of unplaced pieces and repositioning of any deployed piece, whether manually placed or automated, before finalization.
+- Random or smart completion of unplaced pieces and rerolling of automation-generated placements while preserving manually placed and manually adjusted pieces.
+- Confirmation before removing any placed piece, whether it was manually placed or automated.
 - Smart candidate preview, reroll, discard, and acceptance as draft-editing actions.
 - A distinct explicit Finalize / Continue action after the player has a complete valid deployment.
 - Desktop implementation and manual review as the first client slice, followed by web and then TUI.
@@ -39,8 +40,9 @@ Give players in `gotg-desktop`, `gotg-web`, and `gotg-tui` one consistent deploy
 ## Feature-specific constraints and decisions
 
 - A player's deployment remains a local draft until explicit finalization. In network mode, no `Deploy` command is sent before that action.
-- Manual placement and repositioning remain available after random or smart completion. A player can return a deployed piece to the unplaced roster, then manually place it or generate the remaining deployment again.
-- Random and smart completion operate only on unplaced roster pieces and available home squares. They preserve every piece already in the draft.
+- A player can place unplaced pieces and reposition any deployed piece after random or smart completion. Repositioning an automated piece marks it as manually adjusted and protects it from later automation rerolls.
+- Automation fills unplaced roster pieces and may replace any previous automation-generated placements. It must preserve every manually placed or manually adjusted piece. Repeated Random or Smart actions reroll only the automation-generated portion and fill any newly unplaced roster pieces into available home squares.
+- Removing any deployed piece requires a confirmation dialog first. On confirmation the piece returns to the unplaced roster and is eligible for manual placement or automation. Cancelling leaves the draft unchanged.
 - Smart preview and reroll do not mutate the draft. Accepting a candidate updates the draft and returns to editing; it does not finalize or advance the match.
 - Finalization is enabled only for a complete deployment that passes existing validation.
 - Apply the same local smart-deployment option in hot-seat, network, and practice modes. In network play, only the final deployment is sent to the server; the generation policy and candidate remain on the player's device.
@@ -49,41 +51,43 @@ Give players in `gotg-desktop`, `gotg-web`, and `gotg-tui` one consistent deploy
 
 ## Proposed design
 
-Treat deployment as an editable draft with a roster of unplaced pieces and placed pieces. The player can place an unplaced piece into an empty square in their home zone, move a placed piece to an empty home square, or remove a placed piece back to the unplaced roster. Random completion fills the unplaced roster into available home squares. Smart completion builds a candidate from the current placed pieces and fills the remaining roster, so prior manual choices stay fixed.
+Treat deployment as an editable draft with an unplaced roster and placed pieces that retain provenance. A piece is **manual/protected** if the player placed it manually or manually repositioned it. A piece is **automated** if Random or an accepted Smart candidate placed it and the player has not subsequently repositioned it. The player may move any piece to an empty home square at any time before finalization; moving it makes it manual/protected. Removing any piece first requires confirmation, then returns it to the unplaced roster.
 
-The UI presents deployment completion separately from deployment finalization. Reaching 21 pieces changes the draft to complete and enables Finalize / Continue, but does not submit, start, or advance. The player may still edit the complete draft. If the player removes a piece, the draft becomes incomplete and random/smart completion can be used again. Smart acceptance applies the candidate to the editable draft; the finalization action remains separate.
+Random and Smart may place unplaced pieces and reroll existing automated pieces. They never move or replace manual/protected pieces. A Smart preview is non-mutating and previews changes to the automated and unplaced portion only. Rerolling keeps the protected portion fixed. Accepting a candidate replaces the automated portion and completes the unplaced roster in the draft; it does not finalize. Random completion applies the equivalent changes directly to the draft. If a player removes a piece, they can place it manually or let automation place it.
+
+The UI presents deployment completion separately from deployment finalization. Reaching 21 pieces changes the draft to complete and enables Finalize / Continue, but does not submit, start, or advance. The player may still move or confirm removal of any piece in the complete draft. Removing a piece makes it incomplete, and Random or Smart can fill that piece while rerolling any still-automated placements. Smart acceptance applies the candidate to the editable draft; the finalization action remains separate.
 
 Each client must preserve this state transition model while using its native UI. Evaluate whether `gotg-client` should own reusable UI-neutral draft operations. Add a shared draft type only if it reduces duplicated correctness-sensitive behavior without forcing frontend presentation into the shared crate.
 
 | Crate or component | Proposed change |
 | --- | --- |
-| `gotg-client` | If justified by the desktop slice, add UI-neutral draft operations for placement, movement, removal, completion validation, and fill-remaining behavior. Otherwise retain client-local draft state and share tested semantics. |
-| `gotg-desktop` | First implementation: keep setup editable in hot-seat, network, and practice modes; separate random/smart fill and smart acceptance from explicit finalization. Manually review this client before starting the web slice. |
-| `gotg-web` | Update `WebGame` and browser controls so every mode supports the draft lifecycle and smart deployment; acceptance returns to editing and Continue finalizes. |
-| `gotg-tui` | Update deployment key controls and screen state so all modes support manual edits, remaining-piece completion, smart candidate review, and explicit finalization. |
+| `gotg-client` | Extend `DeploymentDraft` with manual/automated provenance, protected repositioning, automated rerolls, confirmed-removal support, completion validation, and finalization. |
+| `gotg-desktop` | First implementation: use provenance-aware drafts in hot-seat, network, and practice; keep all pieces editable, preserve manual edits across automation, confirm removals, and separate automation acceptance from explicit finalization. Manually review this client before starting the web slice. |
+| `gotg-web` | Update `WebGame` and browser controls so every mode supports provenance-aware editing, automation rerolls that preserve manual edits, confirmed removal, and separate finalization. |
+| `gotg-tui` | Update deployment state and controls in all modes for provenance-aware editing, automation rerolls, confirmed removal, candidate review, and explicit finalization. |
 | `gotg-core`, `gotg-protocol`, `gotg-server` | No planned rule or protocol changes. The existing validated deployment command remains the network finalization boundary. |
 
 ## Implementation phases
 
-### Phase 1: Desktop draft workflow and manual review — Implementation complete; review pending
+### Phase 1: Desktop draft workflow and manual review — Follow-up implementation and review pending
 
-- **Changes:** Implement the complete draft lifecycle in `gotg-desktop` for local hot-seat, network, and practice. Keep manual edit controls available after either random or smart completion. Separate smart candidate acceptance from Finalize / Continue. Add or reuse UI-neutral draft behavior only where the desktop implementation demonstrates a concrete shared need.
+- **Changes:** Complete the draft lifecycle in `gotg-desktop` for local hot-seat, network, and practice. Track manual/protected versus automated placements; allow moving any piece and protect manually moved pieces from rerolls; allow Random and Smart to reroll only automated placements and fill unplaced pieces; confirm before removing any placed piece; and keep explicit finalization separate from smart acceptance.
 - **Dependencies:** Existing deployment validation and `gotg-intelligence` candidate API.
-- **Acceptance criteria:** In all three modes, manual placement, repositioning, and removal remain available before finalization. Random/smart completion fills only unplaced pieces. Smart preview/reroll/discard leave the draft unchanged; accepting a candidate changes the draft only. A complete draft can still be edited. Finalize is disabled until the deployment is complete and valid. Finalizing causes the expected mode-specific result: private hot-seat progression, network submission, or practice start.
-- **Verification:** `cargo test -p gotg-client` (16 tests), `cargo test -p gotg-desktop` (2 tests), and `cargo clippy -p gotg-client -p gotg-desktop --all-targets -- -D warnings` passed. Tests cover draft edits and validation, preserving placements during random/smart completion, mode-specific finalization routing, and preventing an unfinalized complete network draft from being resent after reconnect. Manual desktop UI review is pending because the available computer-use environment reported no running apps and no available browser host. Before Phase 2, manually review partial manual placement, random completion followed by edits, smart preview/reroll/discard/accept followed by edits, invalid/incomplete finalize prevention, and finalization outcomes in hot-seat, network (with server), and practice. Record review results.
+- **Acceptance criteria:** In all three modes, the player can manually place unplaced pieces and move any placed piece before finalization. Manually placed or moved pieces survive Random and Smart rerolls. Automation may place unplaced pieces and replace prior automated placements only. Removing either kind of piece requires confirmation; cancel preserves the draft and confirm returns the piece to the unplaced roster. Smart preview/reroll/discard do not mutate the draft; accepting a candidate changes its automated portion only. A complete draft remains editable. Finalize is disabled until the deployment is complete and valid. Finalizing causes private hot-seat progression, network submission, or practice start as appropriate.
+- **Verification:** The earlier draft implementation passed `cargo test -p gotg-client` (16 tests), `cargo test -p gotg-desktop` (2 tests), and `cargo clippy -p gotg-client -p gotg-desktop --all-targets -- -D warnings`; those tests do not cover provenance-aware rerolls or confirmed removal, so follow-up implementation and tests are still required. Manual desktop UI review is pending because the available computer-use environment reported no running apps and no available browser host. After the follow-up, review manual and automated placement, repeated Random and Smart rerolls, moving each kind of piece, cancelling/confirming removal for each kind, incomplete-finalize prevention, and finalization outcomes in hot-seat, network (with server), and practice. Record results before Phase 2.
 
 ### Phase 2: Web draft workflow
 
 - **Changes:** Bring `WebGame` and browser UI to the same draft semantics in local hot-seat, network, and practice. Expose random/smart completion in each mode, preserve the draft through preview and edits, and use a separate Continue action to finalize.
 - **Dependencies:** Phase 1 desktop behavior and review results; existing Wasm and browser controller contracts.
-- **Acceptance criteria:** The browser passes the same lifecycle scenarios as Phase 1. Candidate acceptance does not submit or start a match. Network output contains no draft changes before Continue and only the finalized deployment after Continue. Existing saved formations still load into, remain editable within, and save from a valid complete draft.
+- **Acceptance criteria:** The browser passes the same provenance, reroll, move, confirmed-removal, and finalization scenarios as Phase 1. Candidate acceptance does not submit or start a match. Network output contains no draft changes before Continue and only the finalized deployment after Continue. Existing saved formations still load into, remain editable within, and save from a valid complete draft.
 - **Verification:** Add controller tests for each mode and JS/UI interaction tests for placement, move/removal, random and smart completion, preview and acceptance, and finalization. Build the Wasm package and run the existing JS checks. Manually review desktop and narrow browser viewports for each relevant deployment control and verify the network payload boundary.
 
 ### Phase 3: TUI draft workflow
 
 - **Changes:** Bring Ratatui/Crossterm deployment controls to the same lifecycle in local hot-seat, network, and practice. Add clear actions for placing, moving/removing pieces, random/smart completion, candidate review, and explicit finalization.
 - **Dependencies:** Phase 1 desktop manual review and Phase 2 web behavior; existing TUI controls and intelligence APIs.
-- **Acceptance criteria:** TUI users can perform the same state transitions as in Phases 1 and 2. Filling all 21 pieces does not automatically advance. Smart acceptance returns to the editable draft. Finalize is available only for a valid full deployment and produces the proper mode-specific transition.
+- **Acceptance criteria:** TUI users can perform the same provenance, reroll, move, confirmed-removal, and finalization transitions as in Phases 1 and 2. Filling all 21 pieces does not automatically advance. Smart acceptance returns to the editable draft. Finalize is available only for a valid full deployment and produces the proper mode-specific transition.
 - **Verification:** Add TUI state/input tests for each lifecycle and mode. Run formatting, TUI tests, and Clippy. Run PTY smoke checks at narrow and wide terminal sizes for draft editing, preview/acceptance, and finalization; verify hot-seat privacy and the network submission boundary.
 
 ## Compatibility and rollout
@@ -97,15 +101,16 @@ Unfinalized deployment drafts remain local to the active player. Local hot-seat 
 ## Risks and open decisions
 
 - A shared draft abstraction in `gotg-client` could reduce divergence, but should be justified by Phase 1 rather than introduced only for API symmetry.
-- The interface needs a discoverable way to move and return a piece to the unplaced roster after the draft is complete, especially in terminal UI.
-- Smart candidates preserve all currently placed pieces. Players who want another candidate for an accepted generated piece must first remove that piece or otherwise make it unplaced; confirm that this is the desired scope for the first version.
+- The interface needs a discoverable way to move any placed piece and confirm its removal, especially in terminal UI.
+- Automation provenance must remain correct after repeated generation, manual movement, removal, cancellation, and acceptance of a smart preview.
 - Desktop is the first manual-review gate. Review findings may change the plan before web and TUI work begins.
 - Network finalization sends a command and then waits; avoid wording that suggests the opponent has already finalized unless the server confirms it.
 
 ## Completion checks
 
 - Verify each mode's draft and finalization transitions in all three clients.
-- Confirm random and smart completion preserve existing draft pieces and fill only missing roster entries.
+- Confirm random and smart completion preserve manually placed/adjusted pieces, while rerolling only automated placements and filling unplaced roster entries.
+- Confirm removing any manually placed or automated piece requires confirmation and cancellation leaves the draft unchanged.
 - Confirm no client auto-finalizes on reaching 21 pieces or accepting a smart candidate.
 - Inspect network messages to verify only final deployment is sent.
 - Complete the desktop manual review before Phase 2; then review web and TUI interactions at relevant viewport/terminal sizes.
@@ -113,4 +118,4 @@ Unfinalized deployment drafts remain local to the active player. Local hot-seat 
 
 ## Status updates
 
-Phase 1 desktop implementation is committed; its manual UI review remains pending. Do not begin Phase 2 until that review is recorded. Update the architecture only if delivered work changes a durable system boundary or decision.
+The original Phase 1 desktop draft implementation is committed, but the clarified provenance-aware reroll and confirmed-removal behavior is not yet implemented or verified. Manual UI review also remains pending. Do not begin Phase 2 until the follow-up behavior is implemented, checked, and manually reviewed. Update the architecture only if delivered work changes a durable system boundary or decision.
