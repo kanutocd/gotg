@@ -1,6 +1,6 @@
 # Deployment Configuration Workflow Plan
 
-> **IN PROGRESS — PHASE 1 IMPLEMENTED; MANUAL REVIEW PENDING — TARGET: TBD**
+> **PHASE 1 IMPLEMENTED AND MANUALLY VERIFIED — PHASE 2 NOT STARTED — TARGET: TBD**
 >
 > This plan describes proposed behavior, not implemented behavior or a release commitment.
 
@@ -72,12 +72,12 @@ Each client must preserve this state transition model while using its native UI.
 
 ## Implementation phases
 
-### Phase 1: Desktop draft workflow and manual review — Implementation complete; review pending
+### Phase 1: Desktop draft workflow and manual review — Implemented and manually verified
 
 - **Changes:** Implemented the draft lifecycle in `gotg-desktop` for local hot-seat, network, and practice. Setup supports click-to-place, click-to-select-and-move, and drag-and-drop to another legal empty home square. The shared draft tracks manual/protected versus automated placements; moving a piece protects it from rerolls. Random and Smart can reroll automation-generated placements and fill unplaced pieces. Piece removal and whole-draft discard require confirmation. Smart level/budget changes and Previous/Next apply generated deployments directly to the editable draft. There is no Smart Accept action; finalization and whole-draft discard are separate.
 - **Dependencies:** Existing deployment validation and `gotg-intelligence` candidate API.
 - **Acceptance criteria:** In all three modes, while the draft is unfinalized, the player can manually place an unplaced piece and move any placed piece—manual, Random, or Smart—to another legal empty home square by click-select/click-destination or drag-and-drop. Manually placed or moved pieces survive Random and Smart rerolls. Automation may place unplaced pieces and replace prior automated placements only. Removing either kind of piece requires confirmation; cancel preserves the draft and confirm returns the piece to the unplaced roster. Smart level/budget changes and Previous/Next immediately apply a candidate to the automated portion; no Accept button is shown. Random remains available after Smart and Smart after Random whenever automation can still place or reroll pieces. A complete draft remains editable. Finalize is disabled until the deployment is complete and valid, and Discard is enabled when there is a draft to clear; both actions behave the same regardless of whether pieces were placed manually, randomly, or by Smart. Finalizing causes private hot-seat progression, network submission, or practice start as appropriate.
-- **Verification:** `cargo fmt --all -- --check`, `cargo test -p gotg-client` (17 tests), `cargo test -p gotg-desktop` (3 tests), and `cargo clippy -p gotg-client -p gotg-desktop --all-targets -- -D warnings` passed after the direct-Smart-application change. The client test covers switching Random to Smart and back while preserving moved manual placements; desktop tests cover legal drag destinations. Workspace Clippy and tests passed before the latest focused UI change. Manual desktop UI review is pending. Review both click-select/click-destination and drag-and-drop for manual, Random, and Smart pieces while the draft is unfinalized; then verify Random/Smart switching, removal confirmation, whole-draft discard, incomplete-finalize prevention, and finalization outcomes in hot-seat, network (with server), and practice. Record results before Phase 2.
+- **Verification:** `cargo fmt --all -- --check`, `cargo test -p gotg-client` (17 tests), `cargo test -p gotg-desktop` (3 tests), and `cargo clippy -p gotg-client -p gotg-desktop --all-targets -- -D warnings` passed after the direct-Smart-application change. The client test covers switching Random to Smart and back while preserving moved manual placements; desktop tests cover legal drag destinations. Workspace Clippy and tests passed before the latest focused UI change. **Manual desktop review: passed, as reported by the user.**
 
 ### Phase 2: Web draft workflow
 
@@ -121,4 +121,4 @@ Unfinalized deployment drafts remain local to the active player. Local hot-seat 
 
 ## Status updates
 
-Phase 1 implementation is committed and the focused client/desktop checks pass. Manual UI review remains pending. Do not begin Phase 2 until the desktop review is recorded. Update the architecture only if delivered work changes a durable system boundary or decision.
+Phase 1 implementation is committed, focused client/desktop checks pass, and the user has reported the desktop manual review passed. Phase 2 has not started. Update the architecture only if delivered work changes a durable system boundary or decision.
