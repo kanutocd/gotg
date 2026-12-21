@@ -16,13 +16,13 @@
 //! deliver server events with `receive_server`. The server remains authoritative.
 
 use gotg_client::{
-    is_legal_move_destination, place_deployment_piece, randomize_deployment, ClientSession,
-    ClientStatus, DeploymentError, HotSeatSetup, SavedFormation,
+    is_legal_move_destination, ClientSession, ClientStatus, DeploymentDraft, DeploymentDraftError,
+    HotSeatSetup, SavedFormation,
 };
 use gotg_core::{GameAction, PieceId, PlacedPiece};
 use gotg_intelligence::{
-    AutoplayMatch, CandidateBudget, CandidatePlacement, DeploymentCandidate, IntelligenceLevel,
-    ManualPlacement, PracticeMatch, PracticePolicy,
+    AutoplayMatch, CandidateBudget, CandidatePlacement, IntelligenceLevel, ManualPlacement,
+    PracticeMatch, PracticePolicy,
 };
 use gotg_protocol::{
     ChallengeResult, ClientCommand, CreateRoomRequest, DeploymentPiece, MaskedPiece, Player,
@@ -59,12 +59,14 @@ pub struct WebGame {
     last_deployment_player: Option<Player>,
     practice_settings: Option<PracticeSettings>,
     practice: Option<PracticeMatch>,
+    deployment_draft: Option<DeploymentDraft>,
+    smart_level: IntelligenceLevel,
+    smart_budget: CandidateBudget,
     autoplay: Option<AutoplayMatch>,
     autoplay_levels: Option<[IntelligenceLevel; 2]>,
     autoplay_budget: Option<CandidateBudget>,
     autoplay_steps: usize,
     autoplay_step_limit_reached: bool,
-    smart_candidate: Option<DeploymentCandidate>,
     smart_ordinal: u64,
 }
 
@@ -90,12 +92,14 @@ impl WebGame {
             last_deployment_player: None,
             practice_settings: None,
             practice: None,
+            deployment_draft: None,
+            smart_level: IntelligenceLevel::Practice,
+            smart_budget: CandidateBudget::default(),
             autoplay: None,
             autoplay_levels: None,
             autoplay_budget: None,
             autoplay_steps: 0,
             autoplay_step_limit_reached: false,
-            smart_candidate: None,
             smart_ordinal: 0,
         }
     }
@@ -127,8 +131,10 @@ impl WebGame {
         self.last_deployment_player = None;
         self.practice_settings = None;
         self.practice = None;
+        self.deployment_draft = Some(DeploymentDraft::new(Player::White));
+        self.smart_level = IntelligenceLevel::Practice;
+        self.smart_budget = CandidateBudget::default();
         self.reset_autoplay();
-        self.smart_candidate = None;
         self.smart_ordinal = 0;
         self.setup.first_player = if first_player.eq_ignore_ascii_case("black") {
             Player::Black
@@ -166,8 +172,10 @@ impl WebGame {
         self.outgoing = None;
         self.last_deployment_player = None;
         self.practice = None;
+        self.deployment_draft = Some(DeploymentDraft::new(human));
+        self.smart_level = level;
+        self.smart_budget = budget;
         self.reset_autoplay();
-        self.smart_candidate = None;
         self.smart_ordinal = 0;
         self.practice_settings = Some(PracticeSettings {
             human,
@@ -193,8 +201,10 @@ impl WebGame {
         self.last_deployment_player = None;
         self.practice_settings = None;
         self.practice = None;
+        self.deployment_draft = Some(DeploymentDraft::new(player));
+        self.smart_level = IntelligenceLevel::Practice;
+        self.smart_budget = CandidateBudget::default();
         self.reset_autoplay();
-        self.smart_candidate = None;
         self.smart_ordinal = 0;
         self.session = Some(ClientSession::network(player));
         self.screen = Screen::Deploy(player);
@@ -257,7 +267,7 @@ impl WebGame {
                 self.last_deployment_player = None;
                 self.practice_settings = None;
                 self.practice = None;
-                self.smart_candidate = None;
+                self.deployment_draft = None;
                 self.smart_ordinal = 0;
                 self.autoplay = Some(autoplay);
                 self.autoplay_levels = Some([white_level, black_level]);
@@ -356,6 +366,13 @@ impl WebGame {
         self.notice = notice.to_owned();
     }
 
+    fn sync_deployment_draft(&mut self, player: Player) {
+        if let Some(draft) = &self.deployment_draft {
+            self.setup.deployments[player_index(player)] = draft.pieces().to_vec();
+            self.last_deployment_player = draft.is_complete().then_some(player);
+        }
+    }
+
     /// Places the next roster piece at the given coordinate during setup.
     /// Invalid placements leave setup unchanged and update the notice.
     pub fn deploy(&mut self, row: u8, col: u8) {
@@ -363,115 +380,179 @@ impl WebGame {
             self.notice = "Deployment is not active.".into();
             return;
         };
-        if self.smart_candidate.is_some() {
-            self.notice = "Accept, reroll, or discard the smart deployment preview first.".into();
-            return;
-        }
         let Some(position) = Position::new(row, col) else {
             self.notice = "Choose a board square.".into();
             return;
         };
-        match place_deployment_piece(&mut self.setup.deployments, player, position) {
-            Err(DeploymentError::OutsideHome) => {
-                self.notice = format!("{player:?} can deploy only in their three home rows.")
-            }
-            Err(DeploymentError::Occupied) => {
-                self.notice = "That square is occupied. Choose an empty home square.".into()
-            }
-            Err(DeploymentError::Complete) => {}
-            Ok(piece) => {
+        let result = self
+            .deployment_draft
+            .as_mut()
+            .map(|draft| draft.place_next(position));
+        match result {
+            Some(Ok(piece)) => {
+                self.sync_deployment_draft(player);
                 let placed = self.setup.deployments[player_index(player)].len();
-                self.notice = format!("Placed {} of 21: {piece:?}.", placed);
-                if placed == ROSTER.len() {
-                    self.last_deployment_player = Some(player);
-                    self.notice = "Deployment complete. Save it or continue.".into();
-                }
+                self.notice = format!("Placed {placed} of 21: {piece:?}.");
             }
+            Some(Err(DeploymentDraftError::OutsideHome)) => {
+                self.notice = format!("{player:?} can deploy only in their three home rows.");
+            }
+            Some(Err(DeploymentDraftError::Occupied)) => {
+                self.notice = "That square is occupied. Choose an empty home square.".into();
+            }
+            Some(Err(error)) => self.notice = error.to_string(),
+            None => self.notice = "No deployment draft is active.".into(),
         }
     }
 
-    /// Randomly fills the active player's remaining deployment squares.
+    /// Randomly fills unplaced pieces and rerolls automation-generated pieces.
     pub fn random_deploy(&mut self) {
         let Screen::Deploy(player) = self.screen else {
             self.notice = "Deployment is not active.".into();
             return;
         };
-        if self.smart_candidate.is_some() {
-            self.notice = "Accept, reroll, or discard the smart deployment preview first.".into();
+        let Some(draft) = self.deployment_draft.as_mut() else {
+            self.notice = "No deployment draft is active.".into();
+            return;
+        };
+        if !draft.can_automate() {
+            self.notice = "There are no unplaced or automation-generated pieces to deploy.".into();
             return;
         }
-        randomize_deployment(&mut self.setup.deployments, player);
-        self.last_deployment_player = Some(player);
-        self.notice = "Deployment complete. Save it or continue.".into();
+        draft.fill_randomly();
+        self.sync_deployment_draft(player);
+        self.smart_ordinal = 0;
+        self.notice = "Random deployment applied to the editable draft.".into();
     }
 
-    /// Creates a reproducible smart deployment preview for the current practice side.
-    pub fn preview_smart_deployment(&mut self) {
+    /// Updates Smart policy settings and immediately applies a candidate when
+    /// the current draft has pieces that automation can place or reroll.
+    pub fn set_deployment_intelligence(&mut self, level: &str, budget: usize) {
+        let Some(level) = parse_level(level) else {
+            self.notice = "Choose Practice, Standard, or Strong intelligence.".into();
+            return;
+        };
+        let Some(budget) = CandidateBudget::new(budget) else {
+            self.notice = "Choose a valid finite intelligence budget.".into();
+            return;
+        };
+        self.smart_level = level;
+        self.smart_budget = budget;
+        if let Some(settings) = self.practice_settings.as_mut() {
+            settings.level = level;
+            settings.budget = budget;
+        }
+        if let Screen::Deploy(player) = self.screen {
+            self.smart_ordinal = 0;
+            self.apply_smart_deployment(player);
+        } else {
+            self.notice = "Smart deployment settings updated.".into();
+        }
+    }
+
+    /// Applies the next deterministic Smart candidate to the editable draft.
+    pub fn next_smart_deployment(&mut self) {
         let Screen::Deploy(player) = self.screen else {
             self.notice = "Smart deployment is available during setup.".into();
             return;
         };
-        let Some(settings) = self.practice_settings else {
-            self.notice = "Smart deployment is available in local intelligence practice.".into();
+        self.smart_ordinal = self.smart_ordinal.wrapping_add(1);
+        self.apply_smart_deployment(player);
+    }
+
+    /// Applies the previous deterministic Smart candidate when one exists.
+    pub fn previous_smart_deployment(&mut self) {
+        let Screen::Deploy(player) = self.screen else {
+            self.notice = "Smart deployment is available during setup.".into();
             return;
         };
-        let manual: Vec<_> = self.setup.deployments[player_index(player)]
+        if self.smart_ordinal == 0 {
+            self.notice = "There is no previous Smart deployment.".into();
+            return;
+        }
+        self.smart_ordinal -= 1;
+        self.apply_smart_deployment(player);
+    }
+
+    fn apply_smart_deployment(&mut self, player: Player) {
+        let Some(draft) = self.deployment_draft.as_ref() else {
+            self.notice = "No deployment draft is active.".into();
+            return;
+        };
+        if !draft.can_automate() {
+            self.notice = "There are no unplaced or automation-generated pieces to deploy.".into();
+            return;
+        }
+        let manual: Vec<_> = draft
+            .pieces()
             .iter()
+            .filter(|piece| !draft.is_automated(piece.position))
             .map(|placement| ManualPlacement {
                 piece: placement.piece,
                 position: placement.position,
             })
             .collect();
-        match PracticePolicy::with_level(0x51A1, settings.budget, settings.level)
-            .deployment_candidate(player, &manual, self.smart_ordinal)
-        {
+        let candidate = PracticePolicy::with_level(0x51A1, self.smart_budget, self.smart_level)
+            .deployment_candidate(player, &manual, self.smart_ordinal);
+        match candidate {
             Ok(candidate) => {
-                self.smart_candidate = Some(candidate);
-                self.notice = format!(
-                    "Smart deployment preview {} is ready.",
-                    self.smart_ordinal + 1
-                );
+                let result = self.deployment_draft.as_mut().map(|draft| {
+                    draft.apply_completion(candidate_deployment(candidate.placements))
+                });
+                match result {
+                    Some(Ok(())) => {
+                        self.sync_deployment_draft(player);
+                        self.notice = format!(
+                            "Smart deployment {} applied to the editable draft.",
+                            self.smart_ordinal + 1
+                        );
+                    }
+                    Some(Err(error)) => {
+                        self.notice = format!("Could not apply Smart deployment: {error}");
+                    }
+                    None => self.notice = "No deployment draft is active.".into(),
+                }
             }
-            Err(error) => self.notice = format!("Could not preview deployment: {error}"),
+            Err(error) => self.notice = format!("Could not generate Smart deployment: {error}"),
         }
     }
 
-    /// Requests the next deterministic smart deployment candidate.
-    pub fn reroll_smart_deployment(&mut self) {
-        if self.smart_candidate.is_none() {
-            self.notice = "Preview a smart deployment before rerolling.".into();
-            return;
-        }
-        self.smart_ordinal = self.smart_ordinal.wrapping_add(1);
-        self.preview_smart_deployment();
-    }
-
-    /// Accepts the current smart deployment and continues local practice setup.
-    pub fn accept_smart_deployment(&mut self) {
+    /// Returns a placed piece to the unplaced roster after the UI confirms removal.
+    pub fn remove_deployment_piece(&mut self, row: u8, col: u8) {
         let Screen::Deploy(player) = self.screen else {
-            self.notice = "There is no deployment to accept.".into();
+            self.notice = "Deployment editing is not active.".into();
             return;
         };
-        let Some(candidate) = self.smart_candidate.take() else {
-            self.notice = "Preview a smart deployment before accepting it.".into();
+        let Some(position) = Position::new(row, col) else {
+            self.notice = "Choose a valid board square.".into();
             return;
         };
-        self.setup.deployments[player_index(player)] = candidate
-            .placements
-            .into_iter()
-            .map(|placement| DeploymentPiece {
-                piece: placement.piece,
-                position: placement.position,
-            })
-            .collect();
-        self.submit_deployment(player);
+        let result = self
+            .deployment_draft
+            .as_mut()
+            .map(|draft| draft.remove_piece(position));
+        match result {
+            Some(Ok(removed)) => {
+                self.sync_deployment_draft(player);
+                self.smart_ordinal = 0;
+                self.notice = format!("Returned {:?} to the unplaced roster.", removed.piece);
+            }
+            Some(Err(error)) => self.notice = error.to_string(),
+            None => self.notice = "No deployment draft is active.".into(),
+        }
     }
 
-    /// Discards the preview while keeping the player's manual placements.
-    pub fn discard_smart_deployment(&mut self) {
-        if self.smart_candidate.take().is_some() {
-            self.notice = "Smart deployment preview discarded; manual placements kept.".into();
-        }
+    /// Discards the entire active deployment draft.
+    pub fn discard_deployment(&mut self) {
+        let Screen::Deploy(player) = self.screen else {
+            self.notice = "Deployment is not active.".into();
+            return;
+        };
+        self.deployment_draft = Some(DeploymentDraft::new(player));
+        self.setup.deployments[player_index(player)].clear();
+        self.last_deployment_player = None;
+        self.smart_ordinal = 0;
+        self.notice = "Deployment draft discarded.".into();
     }
 
     /// Moves a placed piece to another empty square in the active player's home zone.
@@ -480,10 +561,6 @@ impl WebGame {
             self.notice = "Deployment editing is not active.".into();
             return;
         };
-        if self.smart_candidate.is_some() {
-            self.notice = "Accept, reroll, or discard the smart deployment preview first.".into();
-            return;
-        }
         let (Some(from), Some(to)) = (
             Position::new(from_row, from_col),
             Position::new(to_row, to_col),
@@ -491,26 +568,18 @@ impl WebGame {
             self.notice = "Choose valid board squares.".into();
             return;
         };
-        let in_home = match player {
-            Player::White => to.row <= 2,
-            Player::Black => to.row >= 5,
-        };
-        let army = &mut self.setup.deployments[player_index(player)];
-        let Some(piece_index) = army.iter().position(|placed| placed.position == from) else {
-            self.notice = "Select one of your deployed pieces.".into();
-            return;
-        };
-        if !in_home {
-            self.notice = "Keep every piece in your three home rows.".into();
-            return;
+        let result = self
+            .deployment_draft
+            .as_mut()
+            .map(|draft| draft.move_piece(from, to));
+        match result {
+            Some(Ok(())) => {
+                self.sync_deployment_draft(player);
+                self.notice = "Formation updated. Save it or continue.".into();
+            }
+            Some(Err(error)) => self.notice = error.to_string(),
+            None => self.notice = "No deployment draft is active.".into(),
         }
-        if army.iter().any(|placed| placed.position == to) {
-            self.notice = "That square is occupied. Choose an empty home square.".into();
-            return;
-        }
-        army[piece_index].position = to;
-        self.last_deployment_player = Some(player);
-        self.notice = "Formation updated. Save it or continue.".into();
     }
 
     /// Loads and validates a saved formation for the active deployment.
@@ -529,16 +598,17 @@ impl WebGame {
         let Screen::Deploy(player) = self.screen else {
             return Err("Deployment is not active.".into());
         };
-        if self.smart_candidate.is_some() {
-            return Err("Accept, reroll, or discard the smart deployment preview first.".into());
-        }
         let formation: SavedFormation = serde_json::from_str(formation_json)
             .map_err(|error| format!("Invalid saved formation: {error}"))?;
         formation
             .validate_for(player)
             .map_err(|error| error.to_string())?;
-        self.setup.deployments[player_index(player)] = formation.pieces().to_vec();
-        self.last_deployment_player = Some(player);
+        self.deployment_draft = Some(
+            DeploymentDraft::from_placements(player, formation.pieces().to_vec())
+                .map_err(|error| error.to_string())?,
+        );
+        self.sync_deployment_draft(player);
+        self.smart_ordinal = 0;
         self.notice = format!(
             "Loaded {:?}. You can adjust its layout, save it, or continue.",
             formation.name()
@@ -567,10 +637,19 @@ impl WebGame {
             self.notice = "Deployment is not active.".into();
             return;
         };
-        if self.setup.deployments[player_index(player)].len() != ROSTER.len() {
-            self.notice = "Place all 21 pieces before continuing.".into();
+        let Some(draft) = self.deployment_draft.as_ref() else {
+            self.notice = "No deployment draft is active.".into();
             return;
-        }
+        };
+        let completed = match draft.clone().finalize() {
+            Ok(deployment) => deployment,
+            Err(error) => {
+                self.notice =
+                    format!("Complete and validate the deployment before continuing: {error}");
+                return;
+            }
+        };
+        self.setup.deployments[player_index(player)] = completed;
         self.submit_deployment(player);
     }
 
@@ -579,6 +658,7 @@ impl WebGame {
         match self.screen {
             Screen::Handoff(Player::Black, true) => {
                 self.last_deployment_player = None;
+                self.deployment_draft = Some(DeploymentDraft::new(Player::Black));
                 self.screen = Screen::Deploy(Player::Black);
                 self.notice = "Deploy Black's army in rows 5–7.".into();
             }
@@ -650,37 +730,17 @@ impl WebGame {
             Screen::Finished => ("finished", "", false),
             Screen::Waiting => ("waiting", "", false),
         };
-        let placed = match self.screen {
-            Screen::Deploy(_) if self.smart_candidate.is_some() => ROSTER.len(),
-            Screen::Deploy(player) => self.setup.deployments[player_index(player)].len(),
-            _ => 0,
-        };
-        let next_piece = match self.screen {
-            Screen::Deploy(player) if self.smart_candidate.is_none() => ROSTER
-                .get(self.setup.deployments[player_index(player)].len())
-                .map(|piece| format!("{piece:?}")),
+        let active_draft = match self.screen {
+            Screen::Deploy(_) => self.deployment_draft.as_ref(),
             _ => None,
         };
-        let deployment = match self.screen {
-            Screen::Deploy(player) => self.smart_candidate.as_ref().map_or_else(
-                || {
-                    serde_json::to_string(&self.setup.deployments[player_index(player)])
-                        .unwrap_or_else(|_| "[]".into())
-                },
-                |candidate| {
-                    let placements: Vec<_> = candidate
-                        .placements
-                        .iter()
-                        .map(|placement| DeploymentPiece {
-                            piece: placement.piece,
-                            position: placement.position,
-                        })
-                        .collect();
-                    serde_json::to_string(&placements).unwrap_or_else(|_| "[]".into())
-                },
-            ),
-            _ => "[]".into(),
-        };
+        let placed = active_draft.map_or(0, |draft| draft.pieces().len());
+        let unplaced = ROSTER.len().saturating_sub(placed);
+        let next_piece = active_draft.and_then(DeploymentDraft::next_piece);
+        let deployment = active_draft
+            .and_then(|draft| serde_json::to_string(draft.pieces()).ok())
+            .unwrap_or_else(|| "[]".into());
+        let can_automate = active_draft.is_some_and(DeploymentDraft::can_automate);
         let view = self
             .practice
             .as_ref()
@@ -689,19 +749,12 @@ impl WebGame {
             .and_then(|view| serde_json::to_string(&view).ok())
             .unwrap_or_else(|| "null".into());
         let practice = self.practice_settings.is_some();
-        let level = self.practice_settings.map(|settings| match settings.level {
+        let level = match self.smart_level {
             IntelligenceLevel::Practice => "practice",
             IntelligenceLevel::Standard => "standard",
             IntelligenceLevel::Strong => "strong",
-        });
-        let budget = self
-            .practice_settings
-            .map(|settings| settings.budget.limit());
-        let preview = self.smart_candidate.is_some();
-        let ordinal = self
-            .smart_candidate
-            .as_ref()
-            .map(|candidate| candidate.ordinal);
+        };
+        let budget = self.smart_budget.limit();
         let demo_display = self.demo_display_json();
         let levels = self.autoplay_levels.map(|levels| {
             format!(
@@ -718,14 +771,13 @@ impl WebGame {
             )
         });
         format!(
-            "{{\"phase\":{},\"player\":{},\"setup_handoff\":{},\"placed\":{},\"next_piece\":{},\"deployment\":{},\"notice\":{},\"view\":{},\"network\":{},\"practice\":{},\"intelligence_level\":{},\"intelligence_budget\":{},\"deployment_preview\":{},\"candidate_ordinal\":{},\"demo_display\":{},\"autoplay_levels\":{},\"autoplay_budget\":{},\"autoplay_steps\":{},\"autoplay_step_limit\":{},\"autoplay_step_limit_reached\":{},\"demo_finished\":{}}}",
+            "{{\"phase\":{},\"player\":{},\"setup_handoff\":{},\"placed\":{},\"unplaced\":{},\"can_automate\":{},\"next_piece\":{},\"deployment\":{},\"notice\":{},\"view\":{},\"network\":{},\"practice\":{},\"intelligence_level\":{},\"intelligence_budget\":{},\"deployment_preview\":false,\"candidate_ordinal\":{},\"demo_display\":{},\"autoplay_levels\":{},\"autoplay_budget\":{},\"autoplay_steps\":{},\"autoplay_step_limit\":{},\"autoplay_step_limit_reached\":{},\"demo_finished\":{}}}",
             json_string(phase), json_string(player), setup_handoff, placed,
-            next_piece.map(|piece| json_string(&piece)).unwrap_or_else(|| "null".into()),
+            unplaced, can_automate,
+            next_piece.map(|piece| json_string(&format!("{piece:?}"))).unwrap_or_else(|| "null".into()),
             deployment, json_string(&self.notice), view, self.network_mode, practice,
-            level.map(json_string).unwrap_or_else(|| "null".into()),
-            budget.map(|value| value.to_string()).unwrap_or_else(|| "null".into()),
-            preview,
-            ordinal.map(|value| value.to_string()).unwrap_or_else(|| "null".into()),
+            json_string(level), budget,
+            self.smart_ordinal,
             demo_display,
             levels.unwrap_or_else(|| "null".into()),
             autoplay_budget.map(|value| value.to_string()).unwrap_or_else(|| "null".into()),
@@ -866,6 +918,7 @@ impl WebGame {
 
     fn submit_deployment(&mut self, player: Player) {
         self.last_deployment_player = Some(player);
+        self.deployment_draft = None;
         if self.network_mode {
             let message = gotg_protocol::ClientMessage {
                 version: gotg_protocol::PROTOCOL_VERSION,
@@ -1418,57 +1471,70 @@ mod tests {
     }
 
     #[test]
-    fn smart_deployment_rerolls_keep_manual_placements_and_require_acceptance() {
+    fn smart_deployment_applies_directly_and_random_can_replace_it() {
         let mut game = WebGame::new();
         game.start_practice("white", "white", "standard", 32);
         game.deploy(0, 0);
         game.deploy(0, 1);
         let manual = game.setup.deployments[0].clone();
 
-        game.preview_smart_deployment();
+        game.set_deployment_intelligence("standard", 32);
         let first: serde_json::Value =
-            serde_json::from_str(&game.state_json()).expect("valid first preview state");
-        assert_eq!(first["deployment_preview"], true);
+            serde_json::from_str(&game.state_json()).expect("valid applied Smart deployment state");
+        assert_eq!(first["deployment_preview"], false);
         assert_eq!(first["candidate_ordinal"], 0);
         assert_eq!(first["placed"], 21);
+        assert_eq!(first["unplaced"], 0);
+        assert_eq!(first["can_automate"], true);
         assert_eq!(first["deployment"].as_array().map(Vec::len), Some(21));
+        assert_eq!(game.screen, Screen::Deploy(Player::White));
+        assert!(game.take_outgoing().is_empty());
         for placement in &manual {
             assert!(first["deployment"].as_array().is_some_and(|pieces| {
-                pieces.iter().any(|piece| {
-                    piece["position"]
-                        == serde_json::json!({
-                            "row": placement.position.row,
-                            "col": placement.position.col,
-                        })
-                })
+                pieces
+                    .iter()
+                    .any(|piece| piece == &serde_json::json!(placement))
             }));
         }
 
-        game.deploy(0, 2);
-        assert_eq!(game.setup.deployments[0], manual);
-        game.reroll_smart_deployment();
-        let second: serde_json::Value =
-            serde_json::from_str(&game.state_json()).expect("valid rerolled preview state");
-        assert_eq!(second["candidate_ordinal"], 1);
-        assert_eq!(second["deployment"].as_array().map(Vec::len), Some(21));
-        assert_eq!(game.setup.deployments[0], manual);
+        game.random_deploy();
+        let randomized: serde_json::Value =
+            serde_json::from_str(&game.state_json()).expect("valid randomized state");
+        assert_eq!(randomized["placed"], 21);
+        assert_eq!(randomized["deployment"].as_array().map(Vec::len), Some(21));
         for placement in &manual {
-            assert!(second["deployment"].as_array().is_some_and(|pieces| {
-                pieces.iter().any(|piece| {
-                    piece["position"]
-                        == serde_json::json!({
-                            "row": placement.position.row,
-                            "col": placement.position.col,
-                        })
-                })
+            assert!(randomized["deployment"].as_array().is_some_and(|pieces| {
+                pieces
+                    .iter()
+                    .any(|piece| piece == &serde_json::json!(placement))
             }));
         }
 
-        game.discard_smart_deployment();
-        assert!(game.smart_candidate.is_none());
-        assert_eq!(game.setup.deployments[0], manual);
-        game.preview_smart_deployment();
-        game.accept_smart_deployment();
+        game.set_deployment_intelligence("strong", 128);
+        let smart_again: serde_json::Value =
+            serde_json::from_str(&game.state_json()).expect("valid Smart reroll state");
+        assert_eq!(smart_again["candidate_ordinal"], 0);
+        assert_eq!(smart_again["placed"], 21);
+        assert_eq!(smart_again["deployment_preview"], false);
+        assert_eq!(game.setup.deployments[0].len(), 21);
+        assert!(manual
+            .iter()
+            .all(|placement| game.setup.deployments[0].contains(placement)));
+        assert_eq!(game.screen, Screen::Deploy(Player::White));
+        assert!(game.take_outgoing().is_empty());
+
+        game.next_smart_deployment();
+        assert_eq!(game.smart_ordinal, 1);
+        assert!(manual
+            .iter()
+            .all(|placement| game.setup.deployments[0].contains(placement)));
+        game.previous_smart_deployment();
+        assert_eq!(game.smart_ordinal, 0);
+        assert!(manual
+            .iter()
+            .all(|placement| game.setup.deployments[0].contains(placement)));
+
+        game.continue_deployment();
         assert_eq!(game.setup.deployments[0].len(), 21);
         assert_eq!(game.screen, Screen::Playing);
         let state: serde_json::Value =
@@ -1482,10 +1548,94 @@ mod tests {
     }
 
     #[test]
+    fn smart_deployment_is_available_in_hotseat_and_network_before_finalize() {
+        let mut hotseat = WebGame::new();
+        hotseat.start("white");
+        hotseat.deploy(0, 0);
+        hotseat.set_deployment_intelligence("practice", 32);
+        assert_eq!(hotseat.screen, Screen::Deploy(Player::White));
+        assert_eq!(hotseat.setup.deployments[0].len(), 21);
+        assert!(hotseat.take_outgoing().is_empty());
+        hotseat.continue_deployment();
+        assert_eq!(hotseat.screen, Screen::Handoff(Player::Black, true));
+
+        let mut network = WebGame::new();
+        network.start_network("white");
+        network.deploy(0, 0);
+        network.set_deployment_intelligence("standard", 32);
+        assert_eq!(network.screen, Screen::Deploy(Player::White));
+        assert_eq!(network.setup.deployments[0].len(), 21);
+        assert!(network.take_outgoing().is_empty());
+        network.continue_deployment();
+        assert_eq!(network.screen, Screen::Waiting);
+        let message = gotg_protocol::ClientMessage::decode(&network.take_outgoing())
+            .expect("finalized network deployment message");
+        assert!(
+            matches!(message.command, ClientCommand::Deploy { ref pieces } if pieces.len() == 21)
+        );
+    }
+
+    #[test]
+    fn removing_and_manually_moving_smart_pieces_updates_the_editable_draft() {
+        let mut game = WebGame::new();
+        game.start("white");
+        game.deploy(0, 0);
+        game.set_deployment_intelligence("standard", 32);
+        let draft = game
+            .deployment_draft
+            .as_ref()
+            .expect("deployment draft after Smart");
+        let automated: Vec<_> = draft
+            .pieces()
+            .iter()
+            .filter(|placed| draft.is_automated(placed.position))
+            .cloned()
+            .collect();
+        let removed = automated.first().expect("an automated placement").clone();
+        let moved = automated
+            .get(1)
+            .expect("another automated placement")
+            .clone();
+
+        game.remove_deployment_piece(removed.position.row, removed.position.col);
+        assert_eq!(game.setup.deployments[0].len(), 20);
+        game.move_deployment_piece(
+            moved.position.row,
+            moved.position.col,
+            removed.position.row,
+            removed.position.col,
+        );
+        let manually_moved = DeploymentPiece {
+            piece: moved.piece,
+            position: removed.position,
+        };
+        assert!(game.setup.deployments[0].contains(&manually_moved));
+        assert!(!game
+            .deployment_draft
+            .as_ref()
+            .expect("active draft")
+            .is_automated(removed.position));
+
+        game.random_deploy();
+        assert_eq!(game.setup.deployments[0].len(), 21);
+        assert!(game.setup.deployments[0].contains(&manually_moved));
+        assert!(game.take_outgoing().is_empty());
+        game.discard_deployment();
+        assert!(game.setup.deployments[0].is_empty());
+        let state: serde_json::Value =
+            serde_json::from_str(&game.state_json()).expect("valid discarded draft state");
+        assert_eq!(state["placed"], 0);
+        assert_eq!(state["unplaced"], 21);
+    }
+
+    #[test]
     fn network_random_deployment_emits_versioned_private_deployment_command() {
         let mut game = WebGame::new();
         game.start_network("White");
         game.random_deploy();
+        assert_eq!(game.screen, Screen::Deploy(Player::White));
+        assert!(game.take_outgoing().is_empty());
+        game.set_deployment_intelligence("strong", 32);
         assert_eq!(game.screen, Screen::Deploy(Player::White));
         assert!(game.take_outgoing().is_empty());
         game.continue_deployment();
