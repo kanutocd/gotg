@@ -1,6 +1,6 @@
 # Deployment Configuration Workflow Plan
 
-> **PROPOSED — TARGET: TBD**
+> **IN PROGRESS — PHASE 1 DESKTOP IMPLEMENTED; MANUAL REVIEW PENDING — TARGET: TBD**
 >
 > This plan describes proposed behavior, not implemented behavior or a release commitment.
 
@@ -10,7 +10,7 @@ Give players in `gotg-desktop`, `gotg-web`, and `gotg-tui` one consistent deploy
 
 ## Current codebase baseline
 
-- `gotg-client` provides roster-aware manual placement and random completion helpers. It does not currently own a deployment draft lifecycle with explicit finalize state or removal/reposition operations.
+- `gotg-client` provides roster-aware manual placement and random completion helpers, plus the new UI-neutral `DeploymentDraft` operations for place/move/remove, remaining-piece fill, candidate application, and validated finalization.
 - `gotg-web` has an explicit Continue action after a complete deployment and permits moving deployed pieces. Random completion fills the remaining pieces. Smart deployment is exposed in practice mode; accepting its candidate submits the deployment immediately.
 - `gotg-desktop` advances hot-seat/network setup when manual placement reaches the complete roster and random completion also advances immediately. In practice, a complete manual layout has a separate Use manual deployment action. Accepting a smart candidate advances immediately.
 - `gotg-tui` advances when manual placement or random completion reaches the full roster. Smart deployment is available in practice, and accepting its candidate starts the practice match immediately.
@@ -65,12 +65,12 @@ Each client must preserve this state transition model while using its native UI.
 
 ## Implementation phases
 
-### Phase 1: Desktop draft workflow and manual review
+### Phase 1: Desktop draft workflow and manual review — Implementation complete; review pending
 
 - **Changes:** Implement the complete draft lifecycle in `gotg-desktop` for local hot-seat, network, and practice. Keep manual edit controls available after either random or smart completion. Separate smart candidate acceptance from Finalize / Continue. Add or reuse UI-neutral draft behavior only where the desktop implementation demonstrates a concrete shared need.
 - **Dependencies:** Existing deployment validation and `gotg-intelligence` candidate API.
 - **Acceptance criteria:** In all three modes, manual placement, repositioning, and removal remain available before finalization. Random/smart completion fills only unplaced pieces. Smart preview/reroll/discard leave the draft unchanged; accepting a candidate changes the draft only. A complete draft can still be edited. Finalize is disabled until the deployment is complete and valid. Finalizing causes the expected mode-specific result: private hot-seat progression, network submission, or practice start.
-- **Verification:** Add focused state/interaction tests for editing, completion, preview/acceptance, and finalization in each mode. Run desktop crate tests and Clippy. Manually review the desktop UI first, covering partial manual placement, random completion followed by edits, smart preview/reroll/discard/accept followed by edits, invalid/incomplete finalize prevention, and finalization outcomes in hot-seat, network (with server), and practice. Record review results before beginning Phase 2.
+- **Verification:** `cargo test -p gotg-client` (16 tests), `cargo test -p gotg-desktop` (2 tests), and `cargo clippy -p gotg-client -p gotg-desktop --all-targets -- -D warnings` passed. Tests cover draft edits and validation, preserving placements during random/smart completion, mode-specific finalization routing, and preventing an unfinalized complete network draft from being resent after reconnect. Manual desktop UI review is pending because the available computer-use environment reported no running apps and no available browser host. Before Phase 2, manually review partial manual placement, random completion followed by edits, smart preview/reroll/discard/accept followed by edits, invalid/incomplete finalize prevention, and finalization outcomes in hot-seat, network (with server), and practice. Record review results.
 
 ### Phase 2: Web draft workflow
 
@@ -113,4 +113,4 @@ Unfinalized deployment drafts remain local to the active player. Local hot-seat 
 
 ## Status updates
 
-Proposed; implementation has not started. Phase 1 (`gotg-desktop`) is the first implementation and manual-review slice. Update the architecture only if delivered work changes a durable system boundary or decision.
+Phase 1 desktop implementation is committed; its manual UI review remains pending. Do not begin Phase 2 until that review is recorded. Update the architecture only if delivered work changes a durable system boundary or decision.

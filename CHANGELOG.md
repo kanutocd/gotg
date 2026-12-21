@@ -5,6 +5,7 @@ This file records released behavior and meaningful changes prepared for the next
 ## Unreleased
 ### Added
 
+- Added `gotg-client::DeploymentDraft` for editable, validated deployments and integrated it into `gotg-desktop`. Manual placement, movement/removal, random completion, and smart candidate acceptance now remain editable until explicit finalization in hot-seat, network, and practice modes.
 - Added the `gotg-intelligence` proposal and local-runner crate in implementation-plan Phases 1 and 2: reproducible deployments, player-safe move proposals, human-versus-intelligence practice, and local agent autoplay with both armies' ranks visible in the demo display.
 - Added `Practice`, `Standard`, and `Strong` policy presets in Phase 3. Standard adds formation coverage and rank-aware movement; Strong adds broader formation scoring and public challenge-outcome adjustments. All presets use finite candidate and recent-history budgets with player-safe inputs.
 - Added browser-local practice setup in `gotg-web`, with policy level and budget selection plus smart deployment preview, reroll, acceptance, and discard.
@@ -14,6 +15,7 @@ This file records released behavior and meaningful changes prepared for the next
 
 ### Implementation status
 
+- Deployment workflow Phase 1 implementation and automated checks pass; desktop manual UI review is still pending. Phases 2 and 3 have not started.
 - Phase 3 policy API, desktop tier selection, and a repeatable calibration procedure are implemented. Broader seeded runs and human playtesting remain; this entry does not claim the full feature plan is complete.
 - Web Phase 1 controller and browser UI implementation pass crate, Wasm, package-build, and JavaScript syntax checks. Chrome review covered practice setup, smart deployment preview/reroll/discard/accept, a human move and intelligence reply, and desktop/narrow viewport layouts.
 - Web Phase 2 autoplay passes controller and browser checks, including deterministic stepping, rank separation, controls, and desktop/narrow viewport review.
