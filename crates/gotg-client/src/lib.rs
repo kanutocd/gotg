@@ -1400,7 +1400,7 @@ mod tests {
     }
 
     #[test]
-    fn deployment_draft_rerolls_automated_pieces_but_protects_manual_edits() {
+    fn manual_override_of_automated_piece_is_protected_from_rerolls() {
         let manual_position = Position { row: 0, col: 0 };
         let mut draft = DeploymentDraft::new(Player::White);
         assert_eq!(draft.place_next(manual_position), Ok(ARMY[0]));
@@ -1432,6 +1432,7 @@ mod tests {
             .move_piece(automated, moved_position)
             .expect("move automated placement");
         assert_eq!(draft.automated_count(), ARMY.len() - 2);
+        assert!(!draft.is_automated(moved_position));
         let protected_move = draft
             .pieces()
             .iter()
