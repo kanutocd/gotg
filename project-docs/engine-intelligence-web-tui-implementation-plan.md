@@ -79,6 +79,7 @@ After the web path is stable, `gotg-tui` composes the same policy and runner API
 - **Dependencies:** Shared crate APIs and verified behavior from Phases 1 and 2; reuse behavior, not browser presentation.
 - **Acceptance criteria:** TUI users can play against all tiers and watch two agents; candidate acceptance and reroll preserve manual placements; both armies appear in autoplay; local human and network views retain their existing visibility boundaries.
 - **Verification:** `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` passed. The 14 TUI tests cover all policy levels for both human sides, redacted practice views, smart deployment preview/reroll/discard preservation, deterministic autoplay with both armies visible, the nonterminal step limit, and rendering at 80×24 and 120×40. PTY runs at 80×24 reached practice setup; a 120×40 run started and stepped the two-agent demo and stopped it. The existing network entry path displayed its expected connection error because no server was running. Existing hot-seat deployment/handoff regression tests passed.
+- **Manual review:** **Passed.** The Phase 3 TUI implementation was manually reviewed. The observed piece ownership color/label distinction issue was fixed with owner markers and contrasting colors. Other UI and display followups remain deferred for separate future work; they do not change the Phase 3 review result.
 
 ## Compatibility and rollout
 
@@ -107,4 +108,4 @@ This plan requires no protocol or server release change. The web Wasm package ga
 
 ## Status updates
 
-Phases 1 and 2 are complete, including browser visual and interaction review. Phase 3 implementation and verification are complete. Update [the architecture](architecture.md) only when delivered work changes durable system boundaries or decisions.
+Phases 1 and 2 are complete, including browser visual and interaction review. Phase 3 implementation, verification, and manual review are complete. The observed piece ownership distinction issue is fixed; remaining UI and display followups are deferred for separate future work. Update [the architecture](architecture.md) only when delivered work changes durable system boundaries or decisions.

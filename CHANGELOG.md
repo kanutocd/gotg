@@ -10,13 +10,14 @@ This file records released behavior and meaningful changes prepared for the next
 - Added browser-local practice setup in `gotg-web`, with policy level and budget selection plus smart deployment preview, reroll, acceptance, and discard.
 - Added a browser-local two-agent demo with independently selected policy levels, full-rank local display, and Play, Pause, Step, and Stop controls. The 500-step cap is a presentation limit and does not declare a game result.
 - Added TUI-local intelligence practice with selectable side, policy level, budget, and first player; smart deployment preview, reroll, acceptance, and discard; and a two-agent demo with play, pause, step, and stop controls. Full ranks are shown only in the local demo, which has a nonterminal presentation step limit.
+- Made TUI piece ownership easier to distinguish with `W:` / `B:` labels and contrasting white / cyan text, while keeping hidden opponent ranks masked.
 
 ### Implementation status
 
 - Phase 3 policy API, desktop tier selection, and a repeatable calibration procedure are implemented. Broader seeded runs and human playtesting remain; this entry does not claim the full feature plan is complete.
 - Web Phase 1 controller and browser UI implementation pass crate, Wasm, package-build, and JavaScript syntax checks. Chrome review covered practice setup, smart deployment preview/reroll/discard/accept, a human move and intelligence reply, and desktop/narrow viewport layouts.
 - Web Phase 2 autoplay passes controller and browser checks, including deterministic stepping, rank separation, controls, and desktop/narrow viewport review.
-- TUI Phase 3 passed workspace formatting, Clippy, and tests. PTY smoke checks at 80×24 and 120×40 reached practice setup and started/stepped/stopped the two-agent demo; the unchanged network path reported the expected connection error with no server running. Automated checks cover hot-seat regressions, practice setup across all levels and both human sides, redacted views, smart deployment preservation, deterministic autoplay, and narrow/wide terminal rendering.
+- TUI Phase 3 passed workspace formatting, Clippy, tests, and manual review. PTY smoke checks at 80×24 and 120×40 reached practice setup and started/stepped/stopped the two-agent demo; the unchanged network path reported the expected connection error with no server running. Automated checks cover hot-seat regressions, practice setup across all levels and both human sides, redacted views, smart deployment preservation, deterministic autoplay, and narrow/wide terminal rendering. The observed piece ownership distinction issue is fixed; remaining UI and display followups are deferred for separate future work.
 - Phase 2 desktop flows are implemented and have automated checks. Manual visual review remains an optional follow-up because no computer-use app surface was available during implementation.
 
 ## `0.2.0`

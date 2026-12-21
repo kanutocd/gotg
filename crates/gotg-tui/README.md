@@ -23,6 +23,9 @@ From the first-player screen, press `i` to practice against intelligence or
 During deployment, `p` previews a smart deployment, `n` previews another
 candidate, `a` accepts it, and `x` discards it. Your manually placed pieces are
 kept while previewing candidates; `r` still randomizes the remaining pieces.
+Board labels prefix ranks with `W:` or `B:` and use white or cyan text to make
+ownership easy to distinguish. Hidden opponent ranks remain `??` in practice
+and ordinary matches.
 
 In the two-agent demo, `p` starts or pauses playback, `s` advances one turn
 while paused, and `x` returns to setup. Both armies' ranks are visible only in

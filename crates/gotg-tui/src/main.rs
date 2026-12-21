@@ -75,6 +75,13 @@ struct PracticeSettings {
     budget: CandidateBudget,
 }
 
+#[derive(Clone, Copy)]
+struct BoardPiece {
+    owner: Player,
+    piece: Piece,
+    position: Position,
+}
+
 impl App {
     fn new() -> Self {
         Self {
@@ -1073,7 +1080,8 @@ fn draw_deployment(frame: &mut Frame<'_>, app: &App, player: Player, area: ratat
     let army = &app.setup.deployments[player_index(player)];
     let preview = app.smart_candidate.as_ref().map(candidate_deployment);
     let visible_army = preview.as_deref().unwrap_or(army);
-    let board = board_lines(None, &app.cursor, None, None, visible_army);
+    let board_pieces = board_pieces(player, visible_army);
+    let board = board_lines(None, &app.cursor, None, None, &board_pieces);
     frame.render_widget(
         Paragraph::new(board).block(
             Block::default()
@@ -1127,7 +1135,8 @@ fn draw_demo(frame: &mut Frame<'_>, app: &App, area: ratatui::layout::Rect) {
     let pieces: Vec<_> = demo
         .pieces
         .iter()
-        .map(|piece| DeploymentPiece {
+        .map(|piece| BoardPiece {
+            owner: piece.owner,
             piece: piece.rank,
             position: piece.position,
         })
@@ -1207,7 +1216,8 @@ fn draw_game(frame: &mut Frame<'_>, app: &App, area: ratatui::layout::Rect) {
     let cells: Vec<_> = view
         .pieces
         .iter()
-        .map(|item| DeploymentPiece {
+        .map(|item| BoardPiece {
+            owner: item.owner,
             position: item.position,
             piece: match item.piece {
                 MaskedPiece::Visible(rank) => rank,
@@ -1271,7 +1281,7 @@ fn board_lines(
     cursor: &Position,
     selected: Option<Position>,
     drag_from: Option<Position>,
-    pieces: &[DeploymentPiece],
+    pieces: &[BoardPiece],
 ) -> Vec<Line<'static>> {
     let mut header = vec![Span::raw("      ")];
     header.extend((b'A'..=b'I').map(|file| Span::raw(format!("{:^5}", file as char))));
@@ -1283,11 +1293,11 @@ fn board_lines(
         )];
         for col in 0..9 {
             let position = Position { row, col };
-            let text = pieces
-                .iter()
-                .find(|piece| piece.position == position)
-                .map(|piece| piece_abbreviation(view, position, piece.piece))
+            let board_piece = pieces.iter().find(|piece| piece.position == position);
+            let text = board_piece
+                .map(|piece| piece_label(view, *piece))
                 .unwrap_or_else(|| "  ·  ".into());
+            let owner_color = board_piece.map(|piece| player_color(piece.owner));
             let focused = *cursor == position;
             let is_selected = selected == Some(position);
             let is_legal_drop = drag_from.is_some_and(|from| {
@@ -1301,7 +1311,7 @@ fn board_lines(
             } else if is_selected {
                 Color::Yellow
             } else {
-                Color::White
+                owner_color.unwrap_or(Color::White)
             };
             let bg = if is_hovered_drop && is_legal_drop {
                 Color::Rgb(130, 235, 130)
@@ -1333,6 +1343,24 @@ fn board_lines(
     footer.extend((b'A'..=b'I').map(|file| Span::raw(format!("{:^5}", file as char))));
     lines.push(Line::from(footer));
     lines
+}
+
+fn player_color(player: Player) -> Color {
+    match player {
+        Player::White => Color::White,
+        Player::Black => Color::Cyan,
+    }
+}
+
+fn board_pieces(player: Player, pieces: &[DeploymentPiece]) -> Vec<BoardPiece> {
+    pieces
+        .iter()
+        .map(|piece| BoardPiece {
+            owner: player,
+            piece: piece.piece,
+            position: piece.position,
+        })
+        .collect()
 }
 
 fn screen_areas(area: Rect) -> [Rect; 3] {
@@ -1378,20 +1406,23 @@ fn board_position(area: Rect, column: u16, row: u16) -> Option<Position> {
     })
 }
 
-fn piece_abbreviation(view: Option<&PlayerView>, position: Position, piece: Piece) -> String {
-    let Some(view) = view else {
-        return piece_abbreviation_text(piece);
+fn piece_label(view: Option<&PlayerView>, piece: BoardPiece) -> String {
+    let rank = view
+        .and_then(|view| {
+            view.pieces
+                .iter()
+                .find(|item| item.position == piece.position)
+        })
+        .map(|item| match item.piece {
+            MaskedPiece::Visible(rank) => piece_abbreviation_text(rank),
+            MaskedPiece::Hidden { .. } => "??".into(),
+        })
+        .unwrap_or_else(|| piece_abbreviation_text(piece.piece));
+    let owner = match piece.owner {
+        Player::White => 'W',
+        Player::Black => 'B',
     };
-    match view
-        .pieces
-        .iter()
-        .find(|item| item.position == position)
-        .map(|item| &item.piece)
-    {
-        Some(MaskedPiece::Visible(rank)) => piece_abbreviation_text(*rank),
-        Some(MaskedPiece::Hidden { .. }) => " ?? ".into(),
-        None => piece_abbreviation_text(piece),
-    }
+    format!("{owner}:{rank}")
 }
 
 fn piece_abbreviation_text(piece: Piece) -> String {
@@ -1858,6 +1889,58 @@ mod tests {
     }
 
     #[test]
+    fn board_piece_owner_is_visible_in_label_and_color() {
+        let pieces = [
+            BoardPiece {
+                owner: Player::White,
+                piece: Piece::General5Star,
+                position: Position { row: 7, col: 0 },
+            },
+            BoardPiece {
+                owner: Player::Black,
+                piece: Piece::Colonel,
+                position: Position { row: 7, col: 1 },
+            },
+        ];
+        let lines = board_lines(None, &Position { row: 0, col: 8 }, None, None, &pieces);
+        let row = &lines[1];
+
+        assert_eq!(row.spans[1].content.trim(), "W:G5");
+        assert_eq!(row.spans[1].style.fg, Some(Color::White));
+        assert_eq!(row.spans[2].content.trim(), "B:COL");
+        assert_eq!(row.spans[2].style.fg, Some(Color::Cyan));
+    }
+
+    #[test]
+    fn hidden_piece_owner_marker_does_not_reveal_rank() {
+        let view = PlayerView {
+            version: 1,
+            viewer: Player::White,
+            state: ViewGameState::Setup,
+            pieces: vec![gotg_protocol::ViewPiece {
+                id: PieceId(1001),
+                owner: Player::Black,
+                piece: MaskedPiece::Hidden { id: PieceId(1001) },
+                position: Position { row: 7, col: 0 },
+            }],
+        };
+        let pieces = [BoardPiece {
+            owner: Player::Black,
+            piece: Piece::General5Star,
+            position: Position { row: 7, col: 0 },
+        }];
+        let lines = board_lines(
+            Some(&view),
+            &Position { row: 0, col: 8 },
+            None,
+            None,
+            &pieces,
+        );
+
+        assert_eq!(lines[1].spans[1].content.trim(), "B:??");
+    }
+
+    #[test]
     fn deployment_places_twenty_one_unique_home_squares_before_handoff() {
         let mut app = App::new();
         app.handle(KeyCode::Enter);
@@ -1950,8 +2033,15 @@ mod tests {
             .find(|piece| piece.owner == Player::Black)
             .expect("enemy piece");
         assert_eq!(
-            piece_abbreviation(Some(view), enemy_piece.position, Piece::Private),
-            " ?? "
+            piece_label(
+                Some(view),
+                BoardPiece {
+                    owner: enemy_piece.owner,
+                    piece: Piece::Private,
+                    position: enemy_piece.position,
+                }
+            ),
+            "B:??"
         );
     }
 }
