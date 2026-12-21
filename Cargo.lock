@@ -1774,6 +1774,7 @@ dependencies = [
  "crossterm",
  "gotg-client",
  "gotg-core",
+ "gotg-intelligence",
  "gotg-protocol",
  "ratatui",
 ]

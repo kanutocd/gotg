@@ -10,7 +10,11 @@ use gotg_client::{
     is_legal_move_destination, place_deployment_piece, randomize_deployment, ClientConfig,
     ClientSession, ClientStartupMode, ClientStatus, DeploymentError, HotSeatSetup,
 };
-use gotg_core::ROSTER;
+use gotg_core::{GameAction, PieceId, PlacedPiece, ROSTER};
+use gotg_intelligence::{
+    AutoplayMatch, CandidateBudget, DeploymentCandidate, IntelligenceLevel, ManualPlacement,
+    PracticeMatch, PracticePolicy,
+};
 use gotg_protocol::{
     ChallengeResult, ClientCommand, DeploymentPiece, MaskedPiece, Piece, Player, PlayerView,
     Position, ServerEvent, ViewGameState, PROTOCOL_VERSION,
@@ -22,14 +26,17 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 use ratatui::{Frame, Terminal};
 use std::io::{self, Stdout, Write};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Screen {
     FirstTurn,
+    PracticeSetup,
+    DemoSetup,
     Deploy(Player),
     Handoff(Player, bool),
     Playing,
+    Demo,
     Finished,
     Waiting,
 }
@@ -47,6 +54,25 @@ struct App {
     network_player: Option<Player>,
     room_code: Option<String>,
     config: ClientConfig,
+    practice_settings: Option<PracticeSettings>,
+    practice: Option<PracticeMatch>,
+    autoplay: Option<AutoplayMatch>,
+    human_side: Player,
+    intelligence_level: IntelligenceLevel,
+    white_level: IntelligenceLevel,
+    black_level: IntelligenceLevel,
+    candidate_budget: usize,
+    smart_candidate: Option<DeploymentCandidate>,
+    smart_ordinal: u64,
+    autoplay_running: bool,
+    autoplay_steps: usize,
+}
+
+#[derive(Clone, Copy)]
+struct PracticeSettings {
+    human: Player,
+    level: IntelligenceLevel,
+    budget: CandidateBudget,
 }
 
 impl App {
@@ -64,6 +90,18 @@ impl App {
             network_player: None,
             room_code: None,
             config: ClientConfig::default(),
+            practice_settings: None,
+            practice: None,
+            autoplay: None,
+            human_side: Player::White,
+            intelligence_level: IntelligenceLevel::Practice,
+            white_level: IntelligenceLevel::Practice,
+            black_level: IntelligenceLevel::Standard,
+            candidate_budget: 32,
+            smart_candidate: None,
+            smart_ordinal: 0,
+            autoplay_running: false,
+            autoplay_steps: 0,
         }
     }
 
@@ -91,6 +129,17 @@ impl App {
         match self.screen {
             Screen::FirstTurn => match key {
                 KeyCode::Char('n') => self.start_network(None),
+                KeyCode::Char('i') => {
+                    self.screen = Screen::PracticeSetup;
+                    self.notice =
+                        "Practice setup: s side · l level · b budget · f first turn · Enter start."
+                            .into();
+                }
+                KeyCode::Char('a') => {
+                    self.screen = Screen::DemoSetup;
+                    self.notice =
+                        "Demo setup: w/k levels · b budget · f first turn · Enter start.".into();
+                }
                 KeyCode::Char('j') => {
                     let room = self.config.room_code.clone();
                     if room.is_none() {
@@ -111,6 +160,8 @@ impl App {
                 }
                 _ => {}
             },
+            Screen::PracticeSetup => self.handle_practice_setup(key),
+            Screen::DemoSetup => self.handle_demo_setup(key),
             Screen::Deploy(player) => self.handle_deploy(player, key),
             Screen::Waiting => {}
             Screen::Handoff(player, during_setup) => {
@@ -147,6 +198,7 @@ impl App {
                 }
             }
             Screen::Playing => self.handle_play(key),
+            Screen::Demo => self.handle_demo(key),
             Screen::Finished => return false,
         }
         true
@@ -225,8 +277,186 @@ impl App {
         true
     }
 
+    fn handle_practice_setup(&mut self, key: KeyCode) {
+        match key {
+            KeyCode::Char('s') => self.human_side = self.human_side.opponent(),
+            KeyCode::Char('l') => self.intelligence_level = cycle_level(self.intelligence_level),
+            KeyCode::Char('b') => self.candidate_budget = cycle_budget(self.candidate_budget),
+            KeyCode::Char('f') => self.setup.first_player = self.setup.first_player.opponent(),
+            KeyCode::Enter => self.start_practice(),
+            _ => {}
+        }
+        if self.screen == Screen::PracticeSetup {
+            self.notice = format!(
+                "Human {:?} · {} intelligence · budget {} · {:?} moves first. s/l/b/f change settings; Enter starts.",
+                self.human_side,
+                level_name(self.intelligence_level),
+                self.candidate_budget,
+                self.setup.first_player
+            );
+        }
+    }
+
+    fn handle_demo_setup(&mut self, key: KeyCode) {
+        match key {
+            KeyCode::Char('w') => self.white_level = cycle_level(self.white_level),
+            KeyCode::Char('k') => self.black_level = cycle_level(self.black_level),
+            KeyCode::Char('b') => self.candidate_budget = cycle_budget(self.candidate_budget),
+            KeyCode::Char('f') => self.setup.first_player = self.setup.first_player.opponent(),
+            KeyCode::Enter => self.start_autoplay(),
+            _ => {}
+        }
+        if self.screen == Screen::DemoSetup {
+            self.notice = format!(
+                "White {} · Black {} · budget {} · {:?} moves first. w/k/b/f change settings; Enter starts.",
+                level_name(self.white_level),
+                level_name(self.black_level),
+                self.candidate_budget,
+                self.setup.first_player
+            );
+        }
+    }
+
+    fn start_practice(&mut self) {
+        let Some(budget) = CandidateBudget::new(self.candidate_budget) else {
+            self.notice = "Choose a valid finite decision budget.".into();
+            return;
+        };
+        self.setup.deployments = [Vec::with_capacity(21), Vec::with_capacity(21)];
+        self.session = None;
+        self.network = None;
+        self.practice = None;
+        self.autoplay = None;
+        self.practice_settings = Some(PracticeSettings {
+            human: self.human_side,
+            level: self.intelligence_level,
+            budget,
+        });
+        self.smart_candidate = None;
+        self.smart_ordinal = 0;
+        self.selected = None;
+        self.cursor = home_start(self.human_side);
+        self.screen = Screen::Deploy(self.human_side);
+        self.notice = format!(
+            "Deploy {:?} for {} intelligence. p preview · r randomize.",
+            self.human_side,
+            level_name(self.intelligence_level)
+        );
+    }
+
+    fn start_autoplay(&mut self) {
+        let Some(budget) = CandidateBudget::new(self.candidate_budget) else {
+            self.notice = "Choose a valid finite decision budget.".into();
+            return;
+        };
+        let white = match PracticePolicy::with_level(0xD3A0, budget, self.white_level)
+            .deployment_candidate(Player::White, &[], 0)
+        {
+            Ok(candidate) => candidate,
+            Err(error) => {
+                self.notice = format!("Could not generate White's deployment: {error}");
+                return;
+            }
+        };
+        let black = match PracticePolicy::with_level(0xD3A1, budget, self.black_level)
+            .deployment_candidate(Player::Black, &[], 0)
+        {
+            Ok(candidate) => candidate,
+            Err(error) => {
+                self.notice = format!("Could not generate Black's deployment: {error}");
+                return;
+            }
+        };
+        match AutoplayMatch::new_with_levels(
+            placed_pieces(Player::White, candidate_deployment(&white)),
+            placed_pieces(Player::Black, candidate_deployment(&black)),
+            self.setup.first_player,
+            0xD3A0,
+            0xD3A1,
+            budget,
+            [self.white_level, self.black_level],
+        ) {
+            Ok(autoplay) => {
+                self.practice_settings = None;
+                self.practice = None;
+                self.session = None;
+                self.network = None;
+                self.smart_candidate = None;
+                self.autoplay = Some(autoplay);
+                self.autoplay_running = false;
+                self.autoplay_steps = 0;
+                self.screen = Screen::Demo;
+                self.notice = "Local two-agent demo ready. p play · s step · x stop.".into();
+            }
+            Err(error) => self.notice = format!("Could not start local demo: {error}"),
+        }
+    }
+
+    fn handle_demo(&mut self, key: KeyCode) {
+        match key {
+            KeyCode::Char('p') => {
+                let finished = self.autoplay.as_ref().is_some_and(|autoplay| {
+                    matches!(
+                        autoplay.demo_display_frame().state,
+                        ViewGameState::Finished(_)
+                    )
+                });
+                if !finished && self.autoplay_steps < 500 {
+                    self.autoplay_running = !self.autoplay_running;
+                    self.notice = if self.autoplay_running {
+                        "Demo playing. p pause · x stop.".into()
+                    } else {
+                        "Demo paused. s step · p play · x stop.".into()
+                    };
+                }
+            }
+            KeyCode::Char('s') if !self.autoplay_running => self.autoplay_step(),
+            KeyCode::Char('x') => {
+                self.autoplay_running = false;
+                self.autoplay = None;
+                self.screen = Screen::FirstTurn;
+                self.notice = "Demo stopped.".into();
+            }
+            _ => {}
+        }
+    }
+
+    fn autoplay_step(&mut self) {
+        const STEP_LIMIT: usize = 500;
+        if self.autoplay_steps >= STEP_LIMIT {
+            self.autoplay_running = false;
+            self.notice = format!(
+                "Demo stopped at {STEP_LIMIT} steps. Presentation limit; the game is not finished."
+            );
+            return;
+        }
+        let Some(autoplay) = self.autoplay.as_mut() else {
+            return;
+        };
+        match autoplay.step() {
+            Ok(step) => {
+                self.autoplay_steps += 1;
+                if let ViewGameState::Finished(reason) = step.frame.state {
+                    self.autoplay_running = false;
+                    self.notice = format!("Demo game over: {reason:?}");
+                } else if self.autoplay_steps == STEP_LIMIT {
+                    self.autoplay_running = false;
+                    self.notice = format!(
+                        "Demo stopped at {STEP_LIMIT} steps. Presentation limit; the game is not finished."
+                    );
+                } else {
+                    self.notice = format!("Step {}: {:?} moved.", self.autoplay_steps, step.actor);
+                }
+            }
+            Err(error) => {
+                self.autoplay_running = false;
+                self.notice = format!("Demo stopped: {error}");
+            }
+        }
+    }
+
     fn current_turn_piece(&self, position: Position) -> bool {
-        let Some(view) = self.session.as_ref().and_then(ClientSession::view) else {
+        let Some(view) = self.current_view() else {
             return false;
         };
         let ViewGameState::InProgress { turn, .. } = view.state else {
@@ -237,8 +467,32 @@ impl App {
             .any(|piece| piece.owner == turn && piece.position == position)
     }
 
+    fn current_view(&self) -> Option<PlayerView> {
+        self.practice
+            .as_ref()
+            .map(PracticeMatch::human_view)
+            .or_else(|| self.session.as_ref().and_then(ClientSession::view).cloned())
+    }
+
     fn handle_deploy(&mut self, player: Player, key: KeyCode) {
+        if self.smart_candidate.is_some() {
+            match key {
+                KeyCode::Char('a') => self.accept_smart_deployment(player),
+                KeyCode::Char('n') => self.reroll_smart_deployment(player),
+                KeyCode::Char('x') => {
+                    self.smart_candidate = None;
+                    self.notice = "Smart preview discarded; manual placements kept.".into();
+                }
+                _ => {
+                    self.notice = "Preview active: a accept · n next candidate · x discard.".into();
+                }
+            }
+            return;
+        }
         match key {
+            KeyCode::Char('p') if self.practice_settings.is_some() => {
+                self.preview_smart_deployment(player)
+            }
             KeyCode::Char('r') => {
                 randomize_deployment(&mut self.setup.deployments, player);
                 self.deployment_completed(player);
@@ -278,8 +532,55 @@ impl App {
         }
     }
 
+    fn preview_smart_deployment(&mut self, player: Player) {
+        let Some(settings) = self.practice_settings else {
+            self.notice = "Smart deployment preview is available in practice mode.".into();
+            return;
+        };
+        let manual: Vec<_> = self.setup.deployments[player_index(player)]
+            .iter()
+            .map(|placement| ManualPlacement {
+                piece: placement.piece,
+                position: placement.position,
+            })
+            .collect();
+        match PracticePolicy::with_level(0x51A1, settings.budget, settings.level)
+            .deployment_candidate(player, &manual, self.smart_ordinal)
+        {
+            Ok(candidate) => {
+                self.smart_candidate = Some(candidate);
+                self.notice = format!(
+                    "Smart candidate {}: a accept · n next · x discard.",
+                    self.smart_ordinal + 1
+                );
+            }
+            Err(error) => self.notice = format!("Could not preview deployment: {error}"),
+        }
+    }
+
+    fn reroll_smart_deployment(&mut self, player: Player) {
+        if self.smart_candidate.is_none() {
+            self.notice = "Press p to preview before requesting another candidate.".into();
+            return;
+        }
+        self.smart_candidate = None;
+        self.smart_ordinal = self.smart_ordinal.wrapping_add(1);
+        self.preview_smart_deployment(player);
+    }
+
+    fn accept_smart_deployment(&mut self, player: Player) {
+        let Some(candidate) = self.smart_candidate.take() else {
+            self.notice = "Press p to preview a deployment first.".into();
+            return;
+        };
+        self.setup.deployments[player_index(player)] = candidate_deployment(&candidate);
+        self.deployment_completed(player);
+    }
+
     fn deployment_completed(&mut self, player: Player) {
-        if let Some(network) = &self.network {
+        if self.practice_settings.is_some() {
+            self.start_practice_match(player);
+        } else if let Some(network) = &self.network {
             let pieces = self.setup.deployments[player_index(player)].clone();
             let message = gotg_protocol::ClientMessage {
                 version: PROTOCOL_VERSION,
@@ -295,6 +596,83 @@ impl App {
         } else {
             self.screen = Screen::Handoff(player.opponent(), true);
             self.notice = format!("{player:?} deployment is hidden. Pass the device.");
+        }
+    }
+
+    fn start_practice_match(&mut self, player: Player) {
+        let Some(settings) = self.practice_settings else {
+            return;
+        };
+        let agent = settings.human.opponent();
+        let candidate = match PracticePolicy::with_level(0xA17E, settings.budget, settings.level)
+            .deployment_candidate(agent, &[], 0)
+        {
+            Ok(candidate) => candidate,
+            Err(error) => {
+                self.notice = format!("Could not generate intelligence deployment: {error}");
+                return;
+            }
+        };
+        let agent_deployment = candidate_deployment(&candidate);
+        let human_deployment = self.setup.deployments[player_index(player)].clone();
+        let (white, black) = if player == Player::White {
+            (human_deployment, agent_deployment)
+        } else {
+            (agent_deployment, human_deployment)
+        };
+        match PracticeMatch::new_with_level(
+            placed_pieces(Player::White, white),
+            placed_pieces(Player::Black, black),
+            self.setup.first_player,
+            settings.human,
+            0xA17E,
+            settings.budget,
+            settings.level,
+        ) {
+            Ok(practice) => {
+                self.practice = Some(practice);
+                self.screen = Screen::Playing;
+                self.notice = format!(
+                    "Practice started: {} intelligence, budget {}.",
+                    level_name(settings.level),
+                    settings.budget.limit()
+                );
+                self.advance_practice_agent();
+            }
+            Err(error) => self.notice = format!("Could not start intelligence practice: {error}"),
+        }
+    }
+
+    fn advance_practice_agent(&mut self) {
+        let Some(practice) = self.practice.as_mut() else {
+            return;
+        };
+        let human_view = practice.human_view();
+        if matches!(
+            human_view.state,
+            ViewGameState::InProgress { turn, .. } if turn == human_view.viewer.opponent()
+        ) {
+            match practice.agent_turn() {
+                Ok(Some(transition)) => {
+                    self.notice = match transition.challenge {
+                        Some(ChallengeResult::AttackerWins) => {
+                            "Intelligence challenge: attacker wins.".into()
+                        }
+                        Some(ChallengeResult::DefenderWins) => {
+                            "Intelligence challenge: defender wins.".into()
+                        }
+                        Some(ChallengeResult::BothEliminated) => {
+                            "Intelligence challenge: both pieces eliminated.".into()
+                        }
+                        None => "Intelligence moved.".into(),
+                    };
+                    if transition.game_over.is_some() {
+                        self.screen = Screen::Finished;
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => self.notice = format!("Intelligence stopped: {error}"),
+            }
         }
     }
 
@@ -391,10 +769,9 @@ impl App {
     }
 
     fn handle_play(&mut self, key: KeyCode) {
-        let Some(session) = self.session.as_mut() else {
+        let Some(view) = self.current_view() else {
             return;
         };
-        let Some(view) = session.view() else { return };
         let turn = match &view.state {
             ViewGameState::InProgress { turn, .. } => *turn,
             ViewGameState::Finished(_) => {
@@ -437,6 +814,46 @@ impl App {
     }
 
     fn send_command(&mut self, command: ClientCommand) {
+        if self.practice.is_some() {
+            let player = self
+                .practice
+                .as_ref()
+                .map(PracticeMatch::human_view)
+                .map(|view| view.viewer);
+            let Some(player) = player else { return };
+            let action = match command {
+                ClientCommand::Move { from, to } => GameAction::Move { player, from, to },
+                ClientCommand::Resign => GameAction::Resign { player },
+                ClientCommand::OfferDraw | ClientCommand::RespondDraw { .. } => {
+                    self.notice = "Draw offers are unavailable in local practice.".into();
+                    return;
+                }
+                ClientCommand::Deploy { .. } => {
+                    self.notice = "Deployment is already complete.".into();
+                    return;
+                }
+            };
+            let result = self
+                .practice
+                .as_mut()
+                .map(|practice| practice.human_action(action));
+            match result {
+                Some(Ok(transition)) => {
+                    self.notice = transition.challenge.map_or_else(
+                        || "Action accepted.".into(),
+                        |challenge| format!("Challenge: {challenge:?}."),
+                    );
+                    if transition.game_over.is_some() {
+                        self.screen = Screen::Finished;
+                    } else {
+                        self.advance_practice_agent();
+                    }
+                }
+                Some(Err(error)) => self.notice = error.to_string(),
+                None => {}
+            }
+            return;
+        }
         if self
             .network
             .as_ref()
@@ -508,6 +925,7 @@ fn main() -> io::Result<()> {
 fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>, config: ClientConfig) -> io::Result<()> {
     let mut app = App::new();
     let mut pointer_grabbed = false;
+    let mut last_demo_step = Instant::now();
     app.config = config.clone();
     app.setup.first_player = config.first_player;
     match config.startup_mode {
@@ -517,6 +935,10 @@ fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>, config: ClientConfig) 
     }
     loop {
         app.poll_network();
+        if app.autoplay_running && last_demo_step.elapsed() >= Duration::from_millis(450) {
+            app.autoplay_step();
+            last_demo_step = Instant::now();
+        }
         terminal.draw(|frame| draw(frame, &app))?;
         if event::poll(Duration::from_millis(50))? {
             let keep_running = match event::read()? {
@@ -566,6 +988,8 @@ fn draw(frame: &mut Frame<'_>, app: &App) {
     );
     match app.screen {
         Screen::FirstTurn => draw_choice(frame, app, areas[1]),
+        Screen::PracticeSetup => draw_practice_setup(frame, app, areas[1]),
+        Screen::DemoSetup => draw_demo_setup(frame, app, areas[1]),
         Screen::Deploy(player) => draw_deployment(frame, app, player, areas[1]),
         Screen::Handoff(player, _) => draw_handoff(frame, player, &app.notice, areas[1]),
         Screen::Waiting => frame.render_widget(
@@ -583,6 +1007,7 @@ fn draw(frame: &mut Frame<'_>, app: &App) {
             areas[1],
         ),
         Screen::Playing | Screen::Finished => draw_game(frame, app, areas[1]),
+        Screen::Demo => draw_demo(frame, app, areas[1]),
     }
     frame.render_widget(
         Paragraph::new(format!(
@@ -596,7 +1021,7 @@ fn draw(frame: &mut Frame<'_>, app: &App) {
 }
 
 fn draw_choice(frame: &mut Frame<'_>, app: &App, area: ratatui::layout::Rect) {
-    let text = format!("Choose first turn\n\n   ◀  {:?}  ▶\n\nHot-seat: Enter\nCreate network room: n\nJoin room: set GOTG_ROOM_CODE, then j\nServer URL: GOTG_SERVER (default http://127.0.0.1:3000)\n\n{}", app.setup.first_player, app.notice);
+    let text = format!("Choose first turn\n\n   ◀  {:?}  ▶\n\nHot-seat: Enter\nPractice against intelligence: i\nWatch two agents: a\nCreate network room: n\nJoin room: set GOTG_ROOM_CODE, then j\nServer URL: GOTG_SERVER (default http://127.0.0.1:3000)\n\n{}", app.setup.first_player, app.notice);
     frame.render_widget(
         Paragraph::new(text)
             .block(Block::default().title("Setup").borders(Borders::ALL))
@@ -605,10 +1030,50 @@ fn draw_choice(frame: &mut Frame<'_>, app: &App, area: ratatui::layout::Rect) {
     );
 }
 
+fn draw_practice_setup(frame: &mut Frame<'_>, app: &App, area: Rect) {
+    let text = format!(
+        "Practice against intelligence\n\nHuman side: {:?} (s)\nPolicy level: {} (l)\nDecision budget: {} (b)\nFirst turn: {:?} (f)\n\nEnter: deploy\nEsc: quit\n\n{}",
+        app.human_side,
+        level_name(app.intelligence_level),
+        app.candidate_budget,
+        app.setup.first_player,
+        app.notice
+    );
+    frame.render_widget(
+        Paragraph::new(text)
+            .block(
+                Block::default()
+                    .title("Practice setup")
+                    .borders(Borders::ALL),
+            )
+            .wrap(Wrap { trim: true }),
+        area,
+    );
+}
+
+fn draw_demo_setup(frame: &mut Frame<'_>, app: &App, area: Rect) {
+    let text = format!(
+        "Watch two agents play\n\nWhite level: {} (w)\nBlack level: {} (k)\nDecision budget: {} (b)\nFirst turn: {:?} (f)\n\nEnter: start demo\nEsc: quit\n\n{}",
+        level_name(app.white_level),
+        level_name(app.black_level),
+        app.candidate_budget,
+        app.setup.first_player,
+        app.notice
+    );
+    frame.render_widget(
+        Paragraph::new(text)
+            .block(Block::default().title("Demo setup").borders(Borders::ALL))
+            .wrap(Wrap { trim: true }),
+        area,
+    );
+}
+
 fn draw_deployment(frame: &mut Frame<'_>, app: &App, player: Player, area: ratatui::layout::Rect) {
     let split = board_and_sidebar_areas(area);
     let army = &app.setup.deployments[player_index(player)];
-    let board = board_lines(None, &app.cursor, None, None, army);
+    let preview = app.smart_candidate.as_ref().map(candidate_deployment);
+    let visible_army = preview.as_deref().unwrap_or(army);
+    let board = board_lines(None, &app.cursor, None, None, visible_army);
     frame.render_widget(
         Paragraph::new(board).block(
             Block::default()
@@ -617,19 +1082,104 @@ fn draw_deployment(frame: &mut Frame<'_>, app: &App, player: Player, area: ratat
         ),
         split[0],
     );
-    let next = ROSTER
-        .get(army.len())
-        .map(|piece| format!("Next piece\n\n{piece:?}"))
-        .unwrap_or_else(|| "Deployment complete".into());
+    let next = if app.smart_candidate.is_some() {
+        "Smart candidate ready".into()
+    } else {
+        ROSTER
+            .get(army.len())
+            .map(|piece| format!("Next piece\n\n{piece:?}"))
+            .unwrap_or_else(|| "Deployment complete".into())
+    };
     let room = app
         .room_code
         .as_deref()
         .map(|code| format!("\n\nRoom code: {code}"))
         .unwrap_or_default();
-    let info = format!("{next}\n\nPlaced: {}/21\n\nEmpty squares: {}{room}\n\nClick a home square or use arrows + Enter to place.", army.len(), 21usize.saturating_sub(army.len()));
+    let preview_text = if let Some(candidate) = &app.smart_candidate {
+        format!(
+            "\n\nSmart candidate {}\na accept · n reroll\nx discard preview",
+            candidate.ordinal + 1
+        )
+    } else if app.practice_settings.is_some() {
+        "\n\np preview smart deployment\nr randomize remaining".into()
+    } else {
+        "\n\nr randomize remaining".into()
+    };
+    let placed = if app.smart_candidate.is_some() {
+        ROSTER.len()
+    } else {
+        army.len()
+    };
+    let info = format!("{next}\n\nPlaced: {placed}/21\n\nEmpty squares: {}{room}{preview_text}\n\nClick a home square or use arrows + Enter to place.", 21usize.saturating_sub(placed));
     frame.render_widget(
         Paragraph::new(info)
             .block(Block::default().title("Deployment").borders(Borders::ALL))
+            .wrap(Wrap { trim: true }),
+        split[1],
+    );
+}
+
+fn draw_demo(frame: &mut Frame<'_>, app: &App, area: ratatui::layout::Rect) {
+    let Some(autoplay) = app.autoplay.as_ref() else {
+        return;
+    };
+    let demo = autoplay.demo_display_frame();
+    let pieces: Vec<_> = demo
+        .pieces
+        .iter()
+        .map(|piece| DeploymentPiece {
+            piece: piece.rank,
+            position: piece.position,
+        })
+        .collect();
+    let split = board_and_sidebar_areas(area);
+    let board = board_lines(None, &app.cursor, None, None, &pieces);
+    frame.render_widget(
+        Paragraph::new(board).block(
+            Block::default()
+                .title("Local demo — both armies' ranks visible")
+                .borders(Borders::ALL),
+        ),
+        split[0],
+    );
+    let turn = match &demo.state {
+        ViewGameState::InProgress { turn, .. } => format!("{turn:?} agent to move"),
+        ViewGameState::Finished(reason) => format!("Game over\n{reason:?}"),
+        ViewGameState::Setup => "Setting up".into(),
+    };
+    let last_action = demo.last_transition.as_ref().map_or_else(
+        || "No moves yet.".into(),
+        |transition| {
+            let actor = match transition.action {
+                GameAction::Move { player, .. } => format!("{player:?}"),
+                _ => "Agent".into(),
+            };
+            let challenge = transition
+                .challenge
+                .map_or_else(|| "no challenge".into(), |result| format!("{result:?}"));
+            format!("Last move: {actor} · {challenge}")
+        },
+    );
+    let playback = if app.autoplay_running {
+        "p pause · x stop"
+    } else {
+        "p play · s step · x stop"
+    };
+    let info = format!(
+        "White: {}\nBlack: {}\nBudget: {}\n\n{turn}\n\nSteps: {} / 500\n\n{playback}\n\n{last_action}\n\n{}",
+        level_name(app.white_level),
+        level_name(app.black_level),
+        app.candidate_budget,
+        app.autoplay_steps,
+        app.notice
+    );
+    frame.render_widget(
+        Paragraph::new(info)
+            .block(
+                Block::default()
+                    .title("Two-agent demo")
+                    .borders(Borders::ALL),
+            )
             .wrap(Wrap { trim: true }),
         split[1],
     );
@@ -651,7 +1201,7 @@ fn draw_handoff(frame: &mut Frame<'_>, player: Player, notice: &str, area: ratat
 
 fn draw_game(frame: &mut Frame<'_>, app: &App, area: ratatui::layout::Rect) {
     let split = board_and_sidebar_areas(area);
-    let Some(view) = app.session.as_ref().and_then(ClientSession::view) else {
+    let Some(view) = app.current_view() else {
         return;
     };
     let cells: Vec<_> = view
@@ -665,7 +1215,13 @@ fn draw_game(frame: &mut Frame<'_>, app: &App, area: ratatui::layout::Rect) {
             },
         })
         .collect();
-    let board = board_lines(Some(view), &app.cursor, app.selected, app.drag_from, &cells);
+    let board = board_lines(
+        Some(&view),
+        &app.cursor,
+        app.selected,
+        app.drag_from,
+        &cells,
+    );
     frame.render_widget(
         Paragraph::new(board).block(
             Block::default()
@@ -692,6 +1248,13 @@ fn draw_game(frame: &mut Frame<'_>, app: &App, area: ratatui::layout::Rect) {
         ViewGameState::Finished(reason) => format!("Game over\n\n{reason:?}"),
         ViewGameState::Setup => "Waiting for setup".into(),
     };
+    if let Some(settings) = app.practice_settings {
+        status.push_str(&format!(
+            "\n\n{} intelligence · budget {}",
+            level_name(settings.level),
+            settings.budget.limit()
+        ));
+    }
     if app.confirm_resignation {
         status.push_str("\n\nResign? y confirm  n cancel");
     }
@@ -868,9 +1431,59 @@ fn home_end(player: Player) -> u8 {
     }
 }
 
+fn cycle_level(level: IntelligenceLevel) -> IntelligenceLevel {
+    match level {
+        IntelligenceLevel::Practice => IntelligenceLevel::Standard,
+        IntelligenceLevel::Standard => IntelligenceLevel::Strong,
+        IntelligenceLevel::Strong => IntelligenceLevel::Practice,
+    }
+}
+
+fn level_name(level: IntelligenceLevel) -> &'static str {
+    match level {
+        IntelligenceLevel::Practice => "Practice",
+        IntelligenceLevel::Standard => "Standard",
+        IntelligenceLevel::Strong => "Strong",
+    }
+}
+
+fn cycle_budget(budget: usize) -> usize {
+    match budget {
+        1 => 32,
+        32 => 128,
+        _ => 1,
+    }
+}
+
+fn candidate_deployment(candidate: &DeploymentCandidate) -> Vec<DeploymentPiece> {
+    candidate
+        .placements
+        .iter()
+        .map(|placement| DeploymentPiece {
+            piece: placement.piece,
+            position: placement.position,
+        })
+        .collect()
+}
+
+fn placed_pieces(player: Player, deployment: Vec<DeploymentPiece>) -> Vec<PlacedPiece> {
+    let start_id = if player == Player::White { 1 } else { 1001 };
+    deployment
+        .into_iter()
+        .enumerate()
+        .map(|(index, piece)| PlacedPiece {
+            id: PieceId(start_id + index as u32),
+            owner: player,
+            piece: piece.piece,
+            position: piece.position,
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ratatui::backend::TestBackend;
 
     fn deployment(player: Player) -> Vec<DeploymentPiece> {
         ROSTER
@@ -892,6 +1505,207 @@ mod tests {
             column,
             row,
             modifiers: crossterm::event::KeyModifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn practice_setup_starts_black_against_selected_tier_with_a_redacted_view() {
+        let mut app = App::new();
+        app.handle(KeyCode::Char('i'));
+        app.handle(KeyCode::Char('s'));
+        app.handle(KeyCode::Char('l'));
+        app.handle(KeyCode::Char('b'));
+        assert_eq!(app.screen, Screen::PracticeSetup);
+        assert_eq!(app.human_side, Player::Black);
+        assert_eq!(app.intelligence_level, IntelligenceLevel::Standard);
+        assert_eq!(app.candidate_budget, 128);
+
+        app.handle(KeyCode::Enter);
+        assert_eq!(app.screen, Screen::Deploy(Player::Black));
+        app.handle(KeyCode::Char('r'));
+        assert_eq!(app.screen, Screen::Playing);
+        let view = app.current_view().expect("Black practice view");
+        assert_eq!(view.viewer, Player::Black);
+        assert!(view
+            .pieces
+            .iter()
+            .filter(|piece| piece.owner == Player::White)
+            .all(|piece| matches!(piece.piece, MaskedPiece::Hidden { .. })));
+        assert!(app.network.is_none());
+        assert!(app.practice.is_some());
+
+        let legal_move = view.pieces.iter().find_map(|piece| {
+            if piece.owner != Player::Black {
+                return None;
+            }
+            view.legal_move_destinations(piece.position)
+                .first()
+                .map(|destination| (piece.position, destination.position))
+        });
+        let (from, to) = legal_move.expect("human has a legal move");
+        app.send_command(ClientCommand::Move { from, to });
+        let after = app.current_view().expect("Black view after agent reply");
+        assert_eq!(after.viewer, Player::Black);
+        assert!(after
+            .pieces
+            .iter()
+            .filter(|piece| piece.owner == Player::White)
+            .all(|piece| matches!(piece.piece, MaskedPiece::Hidden { .. })));
+        assert_eq!(app.screen, Screen::Playing);
+        assert_eq!(app.notice, "Intelligence moved.");
+    }
+
+    #[test]
+    fn every_practice_level_starts_for_both_human_sides() {
+        for level in [
+            IntelligenceLevel::Practice,
+            IntelligenceLevel::Standard,
+            IntelligenceLevel::Strong,
+        ] {
+            for human in [Player::White, Player::Black] {
+                let mut app = App::new();
+                app.human_side = human;
+                app.intelligence_level = level;
+                app.start_practice();
+                app.setup.deployments[player_index(human)] = deployment(human);
+                app.deployment_completed(human);
+
+                assert_eq!(app.screen, Screen::Playing);
+                assert_eq!(
+                    app.practice_settings.map(|settings| settings.level),
+                    Some(level)
+                );
+                let view = app.current_view().expect("human player view");
+                assert_eq!(view.viewer, human);
+                assert!(view
+                    .pieces
+                    .iter()
+                    .filter(|piece| piece.owner == human.opponent())
+                    .all(|piece| matches!(piece.piece, MaskedPiece::Hidden { .. })));
+            }
+        }
+    }
+
+    #[test]
+    fn smart_deployment_preview_reroll_and_discard_preserve_manual_placements() {
+        let mut app = App::new();
+        app.handle(KeyCode::Char('i'));
+        app.handle(KeyCode::Enter);
+        app.handle(KeyCode::Enter);
+        let manual = app.setup.deployments[0].clone();
+        assert_eq!(manual.len(), 1);
+
+        app.handle(KeyCode::Char('p'));
+        let first = app.smart_candidate.as_ref().expect("first candidate");
+        assert_eq!(first.placements.len(), ROSTER.len());
+        assert!(first.placements.iter().any(|placement| {
+            placement.piece == manual[0].piece && placement.position == manual[0].position
+        }));
+
+        app.handle(KeyCode::Char('n'));
+        let second = app.smart_candidate.as_ref().expect("rerolled candidate");
+        assert_eq!(second.ordinal, 1);
+        assert!(second.placements.iter().any(|placement| {
+            placement.piece == manual[0].piece && placement.position == manual[0].position
+        }));
+        assert_eq!(app.setup.deployments[0], manual);
+
+        app.handle(KeyCode::Char('x'));
+        assert!(app.smart_candidate.is_none());
+        assert_eq!(app.setup.deployments[0], manual);
+
+        app.handle(KeyCode::Char('p'));
+        app.handle(KeyCode::Char('a'));
+        assert_eq!(app.setup.deployments[0].len(), ROSTER.len());
+        assert_eq!(app.screen, Screen::Playing);
+    }
+
+    #[test]
+    fn autoplay_is_reproducible_shows_both_armies_and_has_a_nonterminal_step_limit() {
+        let mut first = App::new();
+        first.handle(KeyCode::Char('a'));
+        first.handle(KeyCode::Char('w'));
+        first.handle(KeyCode::Char('k'));
+        first.handle(KeyCode::Enter);
+        let mut second = App::new();
+        second.handle(KeyCode::Char('a'));
+        second.handle(KeyCode::Char('w'));
+        second.handle(KeyCode::Char('k'));
+        second.handle(KeyCode::Enter);
+        assert_eq!(first.screen, Screen::Demo);
+        let initial = first
+            .autoplay
+            .as_ref()
+            .expect("first demo")
+            .demo_display_frame();
+        let same_initial = second
+            .autoplay
+            .as_ref()
+            .expect("second demo")
+            .demo_display_frame();
+        assert_eq!(initial, same_initial);
+        assert_eq!(initial.pieces.len(), 42);
+        assert!(initial
+            .pieces
+            .iter()
+            .any(|piece| piece.owner == Player::White && piece.rank == Piece::Flag));
+        assert!(initial
+            .pieces
+            .iter()
+            .any(|piece| piece.owner == Player::Black && piece.rank == Piece::Flag));
+
+        first.handle(KeyCode::Char('s'));
+        second.handle(KeyCode::Char('s'));
+        assert_eq!(first.autoplay_steps, 1);
+        assert_eq!(
+            first
+                .autoplay
+                .as_ref()
+                .expect("stepped demo")
+                .demo_display_frame(),
+            second
+                .autoplay
+                .as_ref()
+                .expect("second stepped demo")
+                .demo_display_frame()
+        );
+
+        first.autoplay_steps = 500;
+        first.handle(KeyCode::Char('s'));
+        let capped = first
+            .autoplay
+            .as_ref()
+            .expect("demo remains available")
+            .demo_display_frame();
+        assert!(matches!(capped.state, ViewGameState::InProgress { .. }));
+        assert!(first.notice.contains("Presentation limit"));
+        assert!(!first.autoplay_running);
+        first.handle(KeyCode::Char('x'));
+        assert_eq!(first.screen, Screen::FirstTurn);
+        assert!(first.autoplay.is_none());
+    }
+
+    #[test]
+    fn demo_renders_at_narrow_and_wide_terminal_sizes() {
+        for (width, height) in [(80, 24), (120, 40)] {
+            let mut app = App::new();
+            app.start_autoplay();
+            let backend = TestBackend::new(width, height);
+            let mut terminal = Terminal::new(backend).expect("test terminal");
+            terminal
+                .draw(|frame| draw(frame, &app))
+                .expect("demo renders");
+            let content = terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>();
+
+            assert!(content.contains("Local demo"));
+            assert!(content.contains("Two-agent demo"));
+            assert!(content.contains("Steps: 0 / 500"));
         }
     }
 
