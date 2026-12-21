@@ -40,7 +40,8 @@ features = [
   "search.suggest",
   "header.autohide",
 ]
-favicon = "images/favicon.png"
+favicon = "images/gotg-logo.png"
+logo = "images/gotg-logo.svg"
 
 
 [project.theme.icon]

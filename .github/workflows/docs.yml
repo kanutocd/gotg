@@ -35,8 +35,8 @@ jobs:
         run: |
           python3 -m venv .venv-zensical
           .venv-zensical/bin/python -m pip install --requirement requirements-zensical.txt
-      - name: Build documentation
-        run: .venv-zensical/bin/zensical build --clean --strict
+      - name: Build documentation via shellscript wrapper
+        run: ./docs/.scripts/build.sh 
       - name: Download browser demo from CI
         if: github.event_name == 'workflow_run'
         uses: actions/download-artifact@v8

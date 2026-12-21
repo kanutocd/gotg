@@ -5,6 +5,10 @@ description: Play Salpakan locally or online with the Rust clients.
 
 # Game of the Generals
 
+/// caption
+![Project Logo](images/gotg-logo.svg){ width="300" class="gotg-logo"}
+///
+
 **Game of the Generals**, also known as **Salpakan**, is a two-player strategy
 game. Each player arranges an army of 21 hidden-rank pieces, then tries to
 capture the opposing Flag or move their own Flag to the far edge of the board.
@@ -20,17 +24,17 @@ sends each player a view with opposing ranks hidden.
 The Rust crates are available on crates.io. The browser controller is also
 published on npm with its generated JavaScript bindings and Wasm binary.
 
-| Package | Registry page | Purpose |
-| --- | --- | --- |
-| [`gotg-core`](https://crates.io/crates/gotg-core) | crates.io | Game rules, state, and transitions |
-| [`gotg-assets`](https://crates.io/crates/gotg-assets) | crates.io | Shared piece artwork and favicon |
-| [`gotg-protocol`](https://crates.io/crates/gotg-protocol) | crates.io | Versioned messages and player views |
-| [`gotg-client`](https://crates.io/crates/gotg-client) | crates.io | Shared setup and client session APIs |
-| [`gotg-server`](https://crates.io/crates/gotg-server) | crates.io | Authoritative multiplayer server |
-| [`gotg-tui`](https://crates.io/crates/gotg-tui) | crates.io | Terminal client |
-| [`gotg-desktop`](https://crates.io/crates/gotg-desktop) | crates.io | Native desktop client |
-| [`gotg-web`](https://crates.io/crates/gotg-web) | crates.io | Rust/Wasm library API |
-| [`@kanutocd/gotg-web`](https://www.npmjs.com/package/@kanutocd/gotg-web) | npm | JavaScript bindings and Wasm browser package |
+| Package                                                                  | Registry page | Purpose                                      |
+| ------------------------------------------------------------------------ | ------------- | -------------------------------------------- |
+| [`gotg-core`](https://crates.io/crates/gotg-core)                        | crates.io     | Game rules, state, and transitions           |
+| [`gotg-assets`](https://crates.io/crates/gotg-assets)                    | crates.io     | Shared piece artwork and favicon             |
+| [`gotg-protocol`](https://crates.io/crates/gotg-protocol)                | crates.io     | Versioned messages and player views          |
+| [`gotg-client`](https://crates.io/crates/gotg-client)                    | crates.io     | Shared setup and client session APIs         |
+| [`gotg-server`](https://crates.io/crates/gotg-server)                    | crates.io     | Authoritative multiplayer server             |
+| [`gotg-tui`](https://crates.io/crates/gotg-tui)                          | crates.io     | Terminal client                              |
+| [`gotg-desktop`](https://crates.io/crates/gotg-desktop)                  | crates.io     | Native desktop client                        |
+| [`gotg-web`](https://crates.io/crates/gotg-web)                          | crates.io     | Rust/Wasm library API                        |
+| [`@kanutocd/gotg-web`](https://www.npmjs.com/package/@kanutocd/gotg-web) | npm           | JavaScript bindings and Wasm browser package |
 
 ## Choose how to play
 
