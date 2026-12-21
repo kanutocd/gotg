@@ -4,6 +4,7 @@ import {
   clickDeploymentSquare,
   deploymentControls,
   discardDeployment,
+  dragDeploymentPiece,
   navigateSmartDeployment,
   removeSelectedDeploymentPiece,
   setSmartDeploymentSettings,
@@ -35,6 +36,18 @@ test("deployment controls derive completion and automation states", () => {
     discardEnabled: true,
   });
   assert.equal(deploymentControls({ placed: 21, can_automate: true, candidate_ordinal: 1 }).complete, true);
+});
+
+test("dragging a deployed piece moves it only to an empty square in its home zone", () => {
+  const game = fakeGame();
+  const deployment = [
+    { piece: "Spy", position: { row: 0, col: 0 } },
+    { piece: "Flag", position: { row: 0, col: 1 } },
+  ];
+  assert.equal(dragDeploymentPiece(game, deployment, { row: 0, col: 0 }, { row: 1, col: 0 }, "White"), true);
+  assert.equal(dragDeploymentPiece(game, deployment, { row: 0, col: 0 }, { row: 0, col: 1 }, "White"), false);
+  assert.equal(dragDeploymentPiece(game, deployment, { row: 0, col: 0 }, { row: 3, col: 0 }, "White"), false);
+  assert.deepEqual(game.calls, [["move", 0, 0, 1, 0]]);
 });
 
 test("square clicks support placement, partial-draft movement, and deselection", () => {

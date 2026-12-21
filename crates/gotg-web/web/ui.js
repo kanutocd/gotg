@@ -4,6 +4,7 @@ import {
   clickDeploymentSquare,
   deploymentControls,
   discardDeployment,
+  dragDeploymentPiece,
   navigateSmartDeployment,
   removeSelectedDeploymentPiece,
   setSmartDeploymentSettings,
@@ -432,7 +433,42 @@ function render() {
       }
       render();
     });
-    app.querySelectorAll(".square").forEach((button) => button.addEventListener("click", () => {
+    app.querySelectorAll(".square").forEach((button) => {
+      button.addEventListener("pointerdown", (event) => {
+        const from = { row: Number(button.dataset.row), col: Number(button.dataset.col) };
+        if (!current.deployment.some((item) => item.position.row === from.row && item.position.col === from.col)) return;
+        activeDrag = { from, source: button, startX: event.clientX, startY: event.clientY, moved: false };
+        button.classList.add("drag-source");
+        button.setPointerCapture(event.pointerId);
+      });
+      button.addEventListener("pointermove", (event) => {
+        if (activeDrag?.source !== button) return;
+        if (Math.hypot(event.clientX - activeDrag.startX, event.clientY - activeDrag.startY) > 6) activeDrag.moved = true;
+        const target = document.elementFromPoint(event.clientX, event.clientY)?.closest(".square");
+        app.querySelectorAll(".square").forEach((square) => square.classList.toggle("drag-hover", square === target));
+      });
+      button.addEventListener("pointerup", (event) => {
+        if (!activeDrag) return;
+        const { from, moved } = activeDrag;
+        const target = document.elementFromPoint(event.clientX, event.clientY)?.closest(".square");
+        const to = target && { row: Number(target.dataset.row), col: Number(target.dataset.col) };
+        activeDrag = null;
+        app.querySelectorAll(".square").forEach((square) => square.classList.remove("drag-source", "drag-hover"));
+        if (!moved) return;
+        suppressClickAfterDrag = true;
+        window.setTimeout(() => { suppressClickAfterDrag = false; }, 0);
+        if (dragDeploymentPiece(game, current.deployment, from, to, current.player)) {
+          selectedDeployment = null;
+          render();
+        }
+      });
+      button.addEventListener("pointercancel", () => {
+        if (!activeDrag) return;
+        activeDrag = null;
+        app.querySelectorAll(".square").forEach((square) => square.classList.remove("drag-source", "drag-hover"));
+      });
+      button.addEventListener("click", () => {
+      if (suppressClickAfterDrag) { suppressClickAfterDrag = false; return; }
       const row = Number(button.dataset.row), col = Number(button.dataset.col);
       selectedDeployment = clickDeploymentSquare(
         game,
@@ -442,7 +478,8 @@ function render() {
         col,
       );
       render();
-    }));
+      });
+    });
     app.querySelector("#load-formation").addEventListener("click", () => {
       const index = selectedFormation();
       if (index === null) return;

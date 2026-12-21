@@ -32,6 +32,16 @@ export function clickDeploymentSquare(game, deployment, selected, row, col) {
   return null;
 }
 
+export function dragDeploymentPiece(game, deployment, from, to, player) {
+  if (!from || !to) return false;
+  const source = deployment.find((item) => item.position.row === from.row && item.position.col === from.col);
+  const targetOccupied = deployment.some((item) => item.position.row === to.row && item.position.col === to.col);
+  const homeRows = player === "White" ? to.row <= 2 : to.row >= 5;
+  if (!source || targetOccupied || !homeRows) return false;
+  game.move_deployment_piece(from.row, from.col, to.row, to.col);
+  return true;
+}
+
 export function setSmartDeploymentSettings(game, level, budget) {
   game.set_deployment_intelligence(level, budget);
 }
