@@ -611,6 +611,7 @@ impl GameApp {
         pieces: &[(Position, Player, Option<Piece>)],
         cursor: Option<Position>,
         view: Option<&gotg_protocol::PlayerView>,
+        allow_deployment_drag: bool,
     ) -> (Option<Position>, Option<(Position, Position)>) {
         let available = ui.available_size();
         let cell = (available.x.min(available.y * 9.0 / 8.0) / 9.0).clamp(36.0, 72.0);
@@ -659,7 +660,11 @@ impl GameApp {
                 }
                 let dragging = self.drag_from;
                 let legal_target = dragging.is_some_and(|from| {
-                    view.is_some_and(|view| is_legal_move_destination(view, from, position))
+                    if allow_deployment_drag {
+                        is_legal_deployment_destination(pieces, from, position)
+                    } else {
+                        view.is_some_and(|view| is_legal_move_destination(view, from, position))
+                    }
                 });
                 if legal_target {
                     painter.rect_filled(
@@ -716,11 +721,17 @@ impl GameApp {
                     ui.scope_id().with((row_from_top, col)),
                     Sense::click_and_drag(),
                 );
-                let draggable = view.is_some_and(|view| {
-                    pieces.iter().any(|(at, owner, rank)| {
-                        *at == position && *owner == view.viewer && rank.is_some()
-                    }) && matches!(&view.state, ViewGameState::InProgress { turn, .. } if *turn == view.viewer)
-                });
+                let draggable = if allow_deployment_drag {
+                    pieces
+                        .iter()
+                        .any(|(at, _, rank)| *at == position && rank.is_some())
+                } else {
+                    view.is_some_and(|view| {
+                        pieces.iter().any(|(at, owner, rank)| {
+                            *at == position && *owner == view.viewer && rank.is_some()
+                        }) && matches!(&view.state, ViewGameState::InProgress { turn, .. } if *turn == view.viewer)
+                    })
+                };
                 let pointer_over_cell = ui.input(|input| {
                     input
                         .pointer
@@ -769,7 +780,12 @@ impl GameApp {
                                 row: (7 - row_from_top) as u8,
                                 col: col as u8,
                             };
-                            if view.is_some_and(|view| is_legal_move_destination(view, from, to)) {
+                            let is_legal = if allow_deployment_drag {
+                                is_legal_deployment_destination(pieces, from, to)
+                            } else {
+                                view.is_some_and(|view| is_legal_move_destination(view, from, to))
+                            };
+                            if is_legal {
                                 dropped = Some((from, to));
                             }
                         }
@@ -898,7 +914,28 @@ impl eframe::App for GameApp {
                                 candidate_deployment,
                             );
                             let cells: Vec<_> = displayed_army.iter().map(|item| (item.position, player, Some(item.piece))).collect();
-                            if let Some(position) = self.board(ui, &cells, self.selected, None).0 {
+                            let (clicked, dropped) = self.board(
+                                ui,
+                                &cells,
+                                self.selected,
+                                None,
+                                self.smart_candidate.is_none(),
+                            );
+                            if let Some((from, to)) = dropped {
+                                let result = self
+                                    .deployment_draft
+                                    .as_mut()
+                                    .map(|draft| draft.move_piece(from, to));
+                                match result {
+                                    Some(Ok(())) => {
+                                        self.selected = None;
+                                        self.sync_deployment_draft();
+                                        self.notice = "Piece moved. Continue editing or finalize the deployment.".into();
+                                    }
+                                    Some(Err(error)) => self.notice = error.to_string(),
+                                    None => self.notice = "No deployment draft is active.".into(),
+                                }
+                            } else if let Some(position) = clicked {
                                 if self.smart_candidate.is_some() {
                                     self.notice = "Accept or reroll this preview before editing the manual setup.".into();
                                 } else if self
@@ -912,7 +949,7 @@ impl eframe::App for GameApp {
                                         Some(position)
                                     };
                                     self.notice = if self.selected.is_some() {
-                                        "Piece selected. Click an empty home square to move it, or return it to the unplaced roster.".into()
+                                        "Piece selected. Click an empty home square or drag the piece to move it; you can also return it to the unplaced roster.".into()
                                     } else {
                                         "Piece deselected.".into()
                                     };
@@ -1105,7 +1142,7 @@ impl eframe::App for GameApp {
                                     "Empty home squares: {}",
                                     27usize.saturating_sub(displayed_army.len())
                                 ));
-                                ui.label("Click an empty square to place the next piece. Select a placed piece, then click an empty square to move it.");
+                                ui.label("Click an empty home square to place the next piece. Move any placed piece by selecting it and clicking an empty home square, or by dragging it there.");
                                 ui.label(&self.notice);
                             });
                         });
@@ -1168,7 +1205,7 @@ impl eframe::App for GameApp {
                             let state = view.state.clone();
                             ui.horizontal_top(|ui| {
                                 let (clicked, dropped) =
-                                    self.board(ui, &pieces, self.selected, Some(&view));
+                                    self.board(ui, &pieces, self.selected, Some(&view), false);
                                 if let Some((from, to)) = dropped {
                                     self.selected = None;
                                     self.command(ClientCommand::Move { from, to });
@@ -1322,6 +1359,21 @@ fn candidate_deployment(candidate: &DeploymentCandidate) -> Vec<gotg_protocol::D
         .collect()
 }
 
+fn is_legal_deployment_destination(
+    pieces: &[(Position, Player, Option<Piece>)],
+    from: Position,
+    to: Position,
+) -> bool {
+    let Some((_, owner, Some(_))) = pieces.iter().find(|(position, _, _)| *position == from) else {
+        return false;
+    };
+    let in_home = match owner {
+        Player::White => to.row <= 2,
+        Player::Black => to.row >= 5,
+    };
+    in_home && pieces.iter().all(|(position, _, _)| *position != to)
+}
+
 fn deployment_with_ids(
     player: Player,
     deployment: &[gotg_protocol::DeploymentPiece],
@@ -1346,7 +1398,7 @@ fn draw_autoplay_frame(app: &mut GameApp, ui: &mut egui::Ui, frame: DemoDisplayF
         .map(|piece| (piece.position, piece.owner, Some(piece.rank)))
         .collect();
     ui.horizontal_top(|ui| {
-        let _ = app.board(ui, &pieces, None, None);
+        let _ = app.board(ui, &pieces, None, None, false);
         ui.add_space(20.0);
         ui.vertical(|ui| {
             ui.heading("Intelligence demo");
@@ -1565,6 +1617,33 @@ fn piece_short(piece: Piece) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deployment_drag_allows_repositioning_only_to_an_empty_home_square() {
+        let from = Position { row: 1, col: 1 };
+        let occupied = Position { row: 2, col: 2 };
+        let pieces = vec![
+            (from, Player::White, Some(Piece::Spy)),
+            (occupied, Player::White, Some(Piece::Flag)),
+        ];
+
+        assert!(is_legal_deployment_destination(
+            &pieces,
+            from,
+            Position { row: 0, col: 8 }
+        ));
+        assert!(!is_legal_deployment_destination(&pieces, from, occupied));
+        assert!(!is_legal_deployment_destination(
+            &pieces,
+            from,
+            Position { row: 3, col: 1 }
+        ));
+        assert!(!is_legal_deployment_destination(
+            &pieces,
+            Position { row: 4, col: 4 },
+            Position { row: 1, col: 4 }
+        ));
+    }
 
     #[test]
     fn finalization_routes_to_network_practice_or_private_hotseat_handoff() {
