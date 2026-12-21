@@ -1,8 +1,10 @@
 # Changelog
 
-This file records released behavior and meaningful changes prepared for the next release. The `0.2.0` entry is prepared but not published; it becomes a release when its matching `v0.2.0` tag is created and the release workflows complete.
+This file records released behavior and meaningful changes prepared for the next release.
 
 ## Unreleased
+
+## `0.3.0`
 ### Added
 
 - Added `gotg-client::DeploymentDraft` for editable, validated deployments and integrated it into `gotg-desktop`. Manual placement, movement/removal, random completion, and smart candidate acceptance now remain editable until explicit finalization in hot-seat, network, and practice modes.
