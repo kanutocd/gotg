@@ -12,17 +12,23 @@ cargo run -p gotg-tui
 ```
 
 Choose who moves first, then deploy each army privately. Use the arrow keys and
-Enter to navigate; mouse click, drag and drop, and wheel navigation are also
-supported. The interface masks the board during player handoffs.
+Enter to navigate; mouse clicks place, select, and move pieces. During a match,
+drag and drop and wheel navigation are also supported. Deployment edits stay
+in a draft until you press `f` to finalize a
+complete army. Select a placed piece and move it to an empty home square with
+Enter; `d` removes a selected piece after confirmation. `r` applies or rerolls
+Random completion, and `p`/`n` apply Smart completions directly to the draft.
+Press `x` to discard the entire draft after confirmation. The interface masks
+the board during player handoffs.
 
 ## Local intelligence
 
 From the first-player screen, press `i` to practice against intelligence or
 `a` to watch two agents play. Practice lets you choose your side, policy level
 (`Practice`, `Standard`, or `Strong`), candidate budget, and first player.
-During deployment, `p` previews a smart deployment, `n` previews another
-candidate, `a` accepts it, and `x` discards it. Your manually placed pieces are
-kept while previewing candidates; `r` still randomizes the remaining pieces.
+During deployment, Smart and Random completion preserve manually placed and
+adjusted pieces while filling the rest of the roster. Applying either option
+does not start the match; use `f` when the draft is complete and ready.
 Board labels prefix ranks with `W:` or `B:` and use white or cyan text to make
 ownership easy to distinguish. Hidden opponent ranks remain `??` in practice
 and ordinary matches.

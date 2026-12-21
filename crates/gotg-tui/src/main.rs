@@ -7,8 +7,8 @@ use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
 use gotg_client::{
-    is_legal_move_destination, place_deployment_piece, randomize_deployment, ClientConfig,
-    ClientSession, ClientStartupMode, ClientStatus, DeploymentError, HotSeatSetup,
+    is_legal_move_destination, ClientConfig, ClientSession, ClientStartupMode, ClientStatus,
+    DeploymentDraft, DeploymentDraftError, HotSeatSetup,
 };
 use gotg_core::{GameAction, PieceId, PlacedPiece, ROSTER};
 use gotg_intelligence::{
@@ -44,11 +44,13 @@ enum Screen {
 struct App {
     screen: Screen,
     setup: HotSeatSetup,
+    deployment_drafts: [DeploymentDraft; 2],
     session: Option<ClientSession>,
     cursor: Position,
     selected: Option<Position>,
     drag_from: Option<Position>,
     confirm_resignation: bool,
+    deployment_confirmation: Option<DeploymentConfirmation>,
     notice: String,
     network: Option<gotg_client::NetworkConnection>,
     network_player: Option<Player>,
@@ -62,7 +64,6 @@ struct App {
     white_level: IntelligenceLevel,
     black_level: IntelligenceLevel,
     candidate_budget: usize,
-    smart_candidate: Option<DeploymentCandidate>,
     smart_ordinal: u64,
     autoplay_running: bool,
     autoplay_steps: usize,
@@ -73,6 +74,12 @@ struct PracticeSettings {
     human: Player,
     level: IntelligenceLevel,
     budget: CandidateBudget,
+}
+
+#[derive(Clone, Copy)]
+enum DeploymentConfirmation {
+    Remove(Player, Position),
+    Discard(Player),
 }
 
 #[derive(Clone, Copy)]
@@ -87,11 +94,16 @@ impl App {
         Self {
             screen: Screen::FirstTurn,
             setup: HotSeatSetup::default(),
+            deployment_drafts: [
+                DeploymentDraft::new(Player::White),
+                DeploymentDraft::new(Player::Black),
+            ],
             session: None,
             cursor: Position { row: 1, col: 4 },
             selected: None,
             drag_from: None,
             confirm_resignation: false,
+            deployment_confirmation: None,
             notice: "Choose who moves first with ←/→ or scroll, then press Enter.".into(),
             network: None,
             network_player: None,
@@ -105,7 +117,6 @@ impl App {
             white_level: IntelligenceLevel::Practice,
             black_level: IntelligenceLevel::Standard,
             candidate_budget: 32,
-            smart_candidate: None,
             smart_ordinal: 0,
             autoplay_running: false,
             autoplay_steps: 0,
@@ -130,7 +141,50 @@ impl App {
             }
             return true;
         }
+        if let Some(action) = self.deployment_confirmation {
+            match key {
+                KeyCode::Char('y') | KeyCode::Enter => {
+                    self.deployment_confirmation = None;
+                    match action {
+                        DeploymentConfirmation::Remove(player, position) => {
+                            match self.deployment_drafts[player_index(player)]
+                                .remove_piece(position)
+                            {
+                                Ok(removed) => {
+                                    self.selected = None;
+                                    self.notice = format!(
+                                        "Removed {:?}; it is back in the roster.",
+                                        removed.piece
+                                    )
+                                }
+                                Err(error) => {
+                                    self.notice = format!("Could not remove piece: {error}")
+                                }
+                            }
+                        }
+                        DeploymentConfirmation::Discard(player) => {
+                            self.deployment_drafts[player_index(player)] =
+                                DeploymentDraft::new(player);
+                            self.selected = None;
+                            self.notice = "Deployment draft discarded.".into();
+                        }
+                    }
+                }
+                KeyCode::Char('n') | KeyCode::Esc => {
+                    self.deployment_confirmation = None;
+                    self.notice = "Deployment change cancelled.".into();
+                }
+                _ => {}
+            }
+            return true;
+        }
         if key == KeyCode::Esc {
+            if let Screen::Deploy(_) = self.screen {
+                if self.selected.take().is_some() {
+                    self.notice = "Piece deselected.".into();
+                    return true;
+                }
+            }
             return false;
         }
         match self.screen {
@@ -162,8 +216,7 @@ impl App {
                     self.screen = Screen::Deploy(Player::White);
                     self.cursor = home_start(Player::White);
                     self.notice =
-                        "Click a home square to place, or use arrows and Enter. Press r to randomize."
-                            .into();
+                        "Deployment draft open. Complete it, then finalize with f.".into();
                 }
                 _ => {}
             },
@@ -174,6 +227,7 @@ impl App {
             Screen::Handoff(player, during_setup) => {
                 if key == KeyCode::Enter {
                     if during_setup && player == Player::Black {
+                        self.deployment_drafts[1] = DeploymentDraft::new(Player::Black);
                         self.screen = Screen::Deploy(Player::Black);
                         self.cursor = home_start(Player::Black);
                         self.notice = "Private deployment for Black. Press Enter to begin.".into();
@@ -330,6 +384,10 @@ impl App {
             return;
         };
         self.setup.deployments = [Vec::with_capacity(21), Vec::with_capacity(21)];
+        self.deployment_drafts = [
+            DeploymentDraft::new(Player::White),
+            DeploymentDraft::new(Player::Black),
+        ];
         self.session = None;
         self.network = None;
         self.practice = None;
@@ -339,13 +397,12 @@ impl App {
             level: self.intelligence_level,
             budget,
         });
-        self.smart_candidate = None;
         self.smart_ordinal = 0;
         self.selected = None;
         self.cursor = home_start(self.human_side);
         self.screen = Screen::Deploy(self.human_side);
         self.notice = format!(
-            "Deploy {:?} for {} intelligence. p preview · r randomize.",
+            "Deploy {:?} for {} intelligence. p Smart · r Random · f finalize.",
             self.human_side,
             level_name(self.intelligence_level)
         );
@@ -388,7 +445,6 @@ impl App {
                 self.practice = None;
                 self.session = None;
                 self.network = None;
-                self.smart_candidate = None;
                 self.autoplay = Some(autoplay);
                 self.autoplay_running = false;
                 self.autoplay_steps = 0;
@@ -482,27 +538,29 @@ impl App {
     }
 
     fn handle_deploy(&mut self, player: Player, key: KeyCode) {
-        if self.smart_candidate.is_some() {
-            match key {
-                KeyCode::Char('a') => self.accept_smart_deployment(player),
-                KeyCode::Char('n') => self.reroll_smart_deployment(player),
-                KeyCode::Char('x') => {
-                    self.smart_candidate = None;
-                    self.notice = "Smart preview discarded; manual placements kept.".into();
-                }
-                _ => {
-                    self.notice = "Preview active: a accept · n next candidate · x discard.".into();
-                }
-            }
-            return;
-        }
         match key {
-            KeyCode::Char('p') if self.practice_settings.is_some() => {
-                self.preview_smart_deployment(player)
-            }
+            KeyCode::Char('p') => self.apply_smart_deployment(player, false),
+            KeyCode::Char('n') => self.apply_smart_deployment(player, true),
             KeyCode::Char('r') => {
-                randomize_deployment(&mut self.setup.deployments, player);
-                self.deployment_completed(player);
+                let draft = &mut self.deployment_drafts[player_index(player)];
+                draft.fill_randomly();
+                self.notice = format!(
+                    "Random completion updated the draft: {}/21 placed. Press f to finalize.",
+                    draft.pieces().len()
+                );
+            }
+            KeyCode::Char('x') => {
+                self.deployment_confirmation = Some(DeploymentConfirmation::Discard(player));
+                self.notice = "Discard the entire deployment draft? y confirm · n cancel".into();
+            }
+            KeyCode::Char('d') => {
+                if let Some(position) = self.selected {
+                    self.deployment_confirmation =
+                        Some(DeploymentConfirmation::Remove(player, position));
+                    self.notice = "Remove this piece from the draft? y confirm · n cancel".into();
+                } else {
+                    self.notice = "Select a placed piece, then press d to remove it.".into();
+                }
             }
             KeyCode::Left => self.cursor.col = self.cursor.col.saturating_sub(1),
             KeyCode::Right => self.cursor.col = (self.cursor.col + 1).min(8),
@@ -515,73 +573,107 @@ impl App {
                     .max(home_start(player).row)
             }
             KeyCode::Enter => {
-                match place_deployment_piece(&mut self.setup.deployments, player, self.cursor) {
-                    Err(DeploymentError::Occupied) => {
+                let draft = &mut self.deployment_drafts[player_index(player)];
+                if let Some(from) = self.selected.take() {
+                    if from == self.cursor {
+                        self.notice = "Piece deselected.".into();
+                    } else {
+                        match draft.move_piece(from, self.cursor) {
+                            Ok(()) => {
+                                self.notice =
+                                    "Piece moved; manual adjustment is protected from rerolls."
+                                        .into()
+                            }
+                            Err(error) => {
+                                self.selected = Some(from);
+                                self.notice = format!("Could not move piece: {error}");
+                            }
+                        }
+                    }
+                    return;
+                }
+                if draft
+                    .pieces()
+                    .iter()
+                    .any(|piece| piece.position == self.cursor)
+                {
+                    self.selected = Some(self.cursor);
+                    self.notice =
+                        "Piece selected. Enter an empty home square to move · d remove.".into();
+                    return;
+                }
+                match draft.place_next(self.cursor) {
+                    Err(DeploymentDraftError::Occupied) => {
                         self.notice =
                             "That square is already occupied. Move the cursor to an empty square."
                                 .into()
                     }
-                    Err(DeploymentError::OutsideHome) => {
+                    Err(DeploymentDraftError::OutsideHome) => {
                         self.notice = "Choose a square in your home rows.".into()
                     }
-                    Err(DeploymentError::Complete) => {}
+                    Err(DeploymentDraftError::NoUnplacedPiece) => {
+                        self.notice =
+                            "All pieces are placed. Press f to finalize, or edit the draft.".into();
+                    }
+                    Err(_) => {}
                     Ok(piece) => {
-                        let placed = self.setup.deployments[player_index(player)].len();
-                        if placed == ROSTER.len() {
-                            self.deployment_completed(player);
-                        } else {
-                            self.notice = format!("Placed {} of 21: {piece:?}", placed);
-                        }
+                        let placed = draft.pieces().len();
+                        self.notice = format!(
+                            "Placed {} of 21: {piece:?}. Press f to finalize when ready.",
+                            placed
+                        );
                     }
                 }
             }
+            KeyCode::Char('f') => self.finalize_deployment(player),
             _ => {}
         }
     }
 
-    fn preview_smart_deployment(&mut self, player: Player) {
-        let Some(settings) = self.practice_settings else {
-            self.notice = "Smart deployment preview is available in practice mode.".into();
+    fn apply_smart_deployment(&mut self, player: Player, reroll: bool) {
+        let Some(budget) = CandidateBudget::new(self.candidate_budget) else {
+            self.notice = "Choose a valid finite decision budget.".into();
             return;
         };
-        let manual: Vec<_> = self.setup.deployments[player_index(player)]
+        let draft = &self.deployment_drafts[player_index(player)];
+        if reroll && !draft.can_automate() {
+            self.notice = "No automated or unplaced pieces are available to reroll.".into();
+            return;
+        }
+        let manual: Vec<_> = draft
+            .pieces()
             .iter()
+            .filter(|placement| !draft.is_automated(placement.position))
             .map(|placement| ManualPlacement {
                 piece: placement.piece,
                 position: placement.position,
             })
             .collect();
-        match PracticePolicy::with_level(0x51A1, settings.budget, settings.level)
+        let level = self
+            .practice_settings
+            .map_or(self.intelligence_level, |settings| settings.level);
+        let candidate = match PracticePolicy::with_level(0x51A1, budget, level)
             .deployment_candidate(player, &manual, self.smart_ordinal)
         {
-            Ok(candidate) => {
-                self.smart_candidate = Some(candidate);
+            Ok(candidate) => candidate,
+            Err(error) => {
+                self.notice = format!("Could not generate Smart completion: {error}");
+                return;
+            }
+        };
+        match self.deployment_drafts[player_index(player)]
+            .apply_completion(candidate_deployment(&candidate))
+        {
+            Ok(()) => {
+                self.smart_ordinal = self.smart_ordinal.wrapping_add(1);
                 self.notice = format!(
-                    "Smart candidate {}: a accept · n next · x discard.",
-                    self.smart_ordinal + 1
+                    "Smart completion {} applied: {}/21 placed. Press f to finalize.",
+                    candidate.ordinal + 1,
+                    self.deployment_drafts[player_index(player)].pieces().len()
                 );
             }
-            Err(error) => self.notice = format!("Could not preview deployment: {error}"),
+            Err(error) => self.notice = format!("Could not apply Smart completion: {error}"),
         }
-    }
-
-    fn reroll_smart_deployment(&mut self, player: Player) {
-        if self.smart_candidate.is_none() {
-            self.notice = "Press p to preview before requesting another candidate.".into();
-            return;
-        }
-        self.smart_candidate = None;
-        self.smart_ordinal = self.smart_ordinal.wrapping_add(1);
-        self.preview_smart_deployment(player);
-    }
-
-    fn accept_smart_deployment(&mut self, player: Player) {
-        let Some(candidate) = self.smart_candidate.take() else {
-            self.notice = "Press p to preview a deployment first.".into();
-            return;
-        };
-        self.setup.deployments[player_index(player)] = candidate_deployment(&candidate);
-        self.deployment_completed(player);
     }
 
     fn deployment_completed(&mut self, player: Player) {
@@ -603,6 +695,21 @@ impl App {
         } else {
             self.screen = Screen::Handoff(player.opponent(), true);
             self.notice = format!("{player:?} deployment is hidden. Pass the device.");
+        }
+    }
+
+    fn finalize_deployment(&mut self, player: Player) {
+        match self.deployment_drafts[player_index(player)]
+            .clone()
+            .finalize()
+        {
+            Ok(pieces) => {
+                self.setup.deployments[player_index(player)] = pieces;
+                self.deployment_completed(player);
+            }
+            Err(error) => {
+                self.notice = format!("Cannot finalize deployment: {error}");
+            }
         }
     }
 
@@ -695,6 +802,7 @@ impl App {
                 let player = network.credentials.player;
                 self.session = Some(ClientSession::network(player));
                 self.setup.deployments = [Vec::with_capacity(21), Vec::with_capacity(21)];
+                self.deployment_drafts[player_index(player)] = DeploymentDraft::new(player);
                 self.screen = Screen::Deploy(player);
                 self.cursor = home_start(player);
                 self.notice = format!(
@@ -1016,13 +1124,15 @@ fn draw(frame: &mut Frame<'_>, app: &App) {
         Screen::Playing | Screen::Finished => draw_game(frame, app, areas[1]),
         Screen::Demo => draw_demo(frame, app, areas[1]),
     }
+    let controls = if matches!(app.screen, Screen::Deploy(_)) {
+        "Enter edit · p Smart · n reroll · r Random · f finalize · x discard · q quit"
+    } else {
+        "click board select/place/move · wheel moves cursor · arrows/Enter · q quit"
+    };
     frame.render_widget(
-        Paragraph::new(format!(
-            "{}   ·   click board select/place/move   wheel moves cursor   arrows/Enter   q quit",
-            app.notice
-        ))
-        .block(Block::default().borders(Borders::TOP))
-        .wrap(Wrap { trim: true }),
+        Paragraph::new(vec![Line::from(app.notice.as_str()), Line::from(controls)])
+            .block(Block::default().borders(Borders::TOP))
+            .wrap(Wrap { trim: true }),
         areas[2],
     );
 }
@@ -1077,11 +1187,10 @@ fn draw_demo_setup(frame: &mut Frame<'_>, app: &App, area: Rect) {
 
 fn draw_deployment(frame: &mut Frame<'_>, app: &App, player: Player, area: ratatui::layout::Rect) {
     let split = board_and_sidebar_areas(area);
-    let army = &app.setup.deployments[player_index(player)];
-    let preview = app.smart_candidate.as_ref().map(candidate_deployment);
-    let visible_army = preview.as_deref().unwrap_or(army);
-    let board_pieces = board_pieces(player, visible_army);
-    let board = board_lines(None, &app.cursor, None, None, &board_pieces);
+    let draft = &app.deployment_drafts[player_index(player)];
+    let army = draft.pieces();
+    let board_pieces = board_pieces(player, army);
+    let board = board_lines(None, &app.cursor, app.selected, None, &board_pieces);
     frame.render_widget(
         Paragraph::new(board).block(
             Block::default()
@@ -1090,35 +1199,16 @@ fn draw_deployment(frame: &mut Frame<'_>, app: &App, player: Player, area: ratat
         ),
         split[0],
     );
-    let next = if app.smart_candidate.is_some() {
-        "Smart candidate ready".into()
-    } else {
-        ROSTER
-            .get(army.len())
-            .map(|piece| format!("Next piece\n\n{piece:?}"))
-            .unwrap_or_else(|| "Deployment complete".into())
-    };
+    let next = draft
+        .next_piece()
+        .map(|piece| format!("Next piece\n\n{piece:?}"))
+        .unwrap_or_else(|| "All roster pieces placed".into());
     let room = app
         .room_code
         .as_deref()
         .map(|code| format!("\n\nRoom code: {code}"))
         .unwrap_or_default();
-    let preview_text = if let Some(candidate) = &app.smart_candidate {
-        format!(
-            "\n\nSmart candidate {}\na accept · n reroll\nx discard preview",
-            candidate.ordinal + 1
-        )
-    } else if app.practice_settings.is_some() {
-        "\n\np preview smart deployment\nr randomize remaining".into()
-    } else {
-        "\n\nr randomize remaining".into()
-    };
-    let placed = if app.smart_candidate.is_some() {
-        ROSTER.len()
-    } else {
-        army.len()
-    };
-    let info = format!("{next}\n\nPlaced: {placed}/21\n\nEmpty squares: {}{room}{preview_text}\n\nClick a home square or use arrows + Enter to place.", 21usize.saturating_sub(placed));
+    let info = format!("{next}\n\nPlaced: {}/21\nAuto: {}\nEmpty: {}{room}\n\nEnter place/select/move\nd remove · x discard\nr Random · p Smart\nn reroll · f finalize", army.len(), draft.automated_count(), 21usize.saturating_sub(army.len()));
     frame.render_widget(
         Paragraph::new(info)
             .block(Block::default().title("Deployment").borders(Borders::ALL))
@@ -1554,6 +1644,8 @@ mod tests {
         app.handle(KeyCode::Enter);
         assert_eq!(app.screen, Screen::Deploy(Player::Black));
         app.handle(KeyCode::Char('r'));
+        assert_eq!(app.screen, Screen::Deploy(Player::Black));
+        app.handle(KeyCode::Char('f'));
         assert_eq!(app.screen, Screen::Playing);
         let view = app.current_view().expect("Black practice view");
         assert_eq!(view.viewer, Player::Black);
@@ -1618,37 +1710,110 @@ mod tests {
     }
 
     #[test]
-    fn smart_deployment_preview_reroll_and_discard_preserve_manual_placements() {
+    fn smart_and_random_completion_update_the_editable_draft_without_finalizing() {
         let mut app = App::new();
         app.handle(KeyCode::Char('i'));
         app.handle(KeyCode::Enter);
         app.handle(KeyCode::Enter);
-        let manual = app.setup.deployments[0].clone();
-        assert_eq!(manual.len(), 1);
+        let manual = app.deployment_drafts[0].pieces()[0].clone();
+        assert_eq!(app.deployment_drafts[0].pieces().len(), 1);
 
         app.handle(KeyCode::Char('p'));
-        let first = app.smart_candidate.as_ref().expect("first candidate");
-        assert_eq!(first.placements.len(), ROSTER.len());
-        assert!(first.placements.iter().any(|placement| {
-            placement.piece == manual[0].piece && placement.position == manual[0].position
-        }));
+        assert!(app.deployment_drafts[0].is_complete());
+        assert!(app.deployment_drafts[0].pieces().contains(&manual));
+        assert_eq!(app.screen, Screen::Deploy(Player::White));
+        assert_eq!(app.setup.deployments[0].len(), 0);
 
         app.handle(KeyCode::Char('n'));
-        let second = app.smart_candidate.as_ref().expect("rerolled candidate");
-        assert_eq!(second.ordinal, 1);
-        assert!(second.placements.iter().any(|placement| {
-            placement.piece == manual[0].piece && placement.position == manual[0].position
-        }));
-        assert_eq!(app.setup.deployments[0], manual);
-
-        app.handle(KeyCode::Char('x'));
-        assert!(app.smart_candidate.is_none());
-        assert_eq!(app.setup.deployments[0], manual);
-
-        app.handle(KeyCode::Char('p'));
-        app.handle(KeyCode::Char('a'));
+        assert_eq!(app.deployment_drafts[0].automated_count(), ROSTER.len() - 1);
+        assert!(app.deployment_drafts[0].pieces().contains(&manual));
+        app.handle(KeyCode::Char('r'));
+        assert_eq!(app.deployment_drafts[0].automated_count(), ROSTER.len() - 1);
+        assert!(app.deployment_drafts[0].pieces().contains(&manual));
+        app.handle(KeyCode::Char('f'));
         assert_eq!(app.setup.deployments[0].len(), ROSTER.len());
         assert_eq!(app.screen, Screen::Playing);
+    }
+
+    #[test]
+    fn deployment_remove_requires_confirmation_and_cancel_preserves_the_draft() {
+        let mut app = App::new();
+        app.screen = Screen::Deploy(Player::White);
+        app.handle(KeyCode::Enter);
+        let position = app.deployment_drafts[0].pieces()[0].position;
+        app.handle(KeyCode::Enter);
+        assert_eq!(app.selected, Some(position));
+        app.handle(KeyCode::Char('d'));
+        assert!(app.deployment_confirmation.is_some());
+        app.handle(KeyCode::Char('n'));
+        assert_eq!(app.deployment_drafts[0].pieces().len(), 1);
+        assert_eq!(app.selected, Some(position));
+
+        app.handle(KeyCode::Char('d'));
+        app.handle(KeyCode::Char('y'));
+        assert!(app.deployment_drafts[0].pieces().is_empty());
+        assert_eq!(app.selected, None);
+    }
+
+    #[test]
+    fn moving_automated_placement_protects_it_from_random_rerolls() {
+        let mut app = App::new();
+        app.screen = Screen::Deploy(Player::White);
+        app.handle(KeyCode::Char('r'));
+        let from = app.deployment_drafts[0]
+            .pieces()
+            .iter()
+            .find(|piece| app.deployment_drafts[0].is_automated(piece.position))
+            .expect("automated placement")
+            .position;
+        let to = (0..3)
+            .flat_map(|row| (0..9).map(move |col| Position { row, col }))
+            .find(|position| {
+                app.deployment_drafts[0]
+                    .pieces()
+                    .iter()
+                    .all(|piece| piece.position != *position)
+            })
+            .expect("an empty home square");
+        app.cursor = from;
+        app.handle(KeyCode::Enter);
+        app.cursor = to;
+        app.handle(KeyCode::Enter);
+        let moved = app.deployment_drafts[0]
+            .pieces()
+            .iter()
+            .find(|piece| piece.position == to)
+            .cloned()
+            .expect("moved piece");
+        assert!(!app.deployment_drafts[0].is_automated(to));
+        app.handle(KeyCode::Char('r'));
+        assert!(app.deployment_drafts[0].pieces().contains(&moved));
+        assert_eq!(app.deployment_drafts[0].automated_count(), ROSTER.len() - 1);
+    }
+
+    #[test]
+    fn discarding_deployment_requires_confirmation() {
+        let mut app = App::new();
+        app.screen = Screen::Deploy(Player::White);
+        app.handle(KeyCode::Enter);
+        app.handle(KeyCode::Char('x'));
+        app.handle(KeyCode::Char('n'));
+        assert_eq!(app.deployment_drafts[0].pieces().len(), 1);
+        app.handle(KeyCode::Char('x'));
+        app.handle(KeyCode::Char('y'));
+        assert!(app.deployment_drafts[0].pieces().is_empty());
+        assert_eq!(app.screen, Screen::Deploy(Player::White));
+    }
+
+    #[test]
+    fn incomplete_draft_cannot_finalize_or_advance_the_mode() {
+        let mut app = App::new();
+        app.screen = Screen::Deploy(Player::White);
+        app.handle(KeyCode::Enter);
+        app.handle(KeyCode::Char('f'));
+        assert_eq!(app.screen, Screen::Deploy(Player::White));
+        assert_eq!(app.setup.deployments[0].len(), 0);
+        assert!(app.notice.starts_with("Cannot finalize deployment:"));
     }
 
     #[test]
@@ -1770,9 +1935,9 @@ mod tests {
             area,
         );
 
-        assert_eq!(app.setup.deployments[0].len(), 1);
+        assert_eq!(app.deployment_drafts[0].pieces().len(), 1);
         assert_eq!(
-            app.setup.deployments[0][0].position,
+            app.deployment_drafts[0].pieces()[0].position,
             Position { row: 0, col: 0 }
         );
 
@@ -1944,8 +2109,9 @@ mod tests {
     fn deployment_places_twenty_one_unique_home_squares_before_handoff() {
         let mut app = App::new();
         app.handle(KeyCode::Enter);
-        while app.setup.deployments[0].len() < ROSTER.len() {
-            if app.setup.deployments[0]
+        while app.deployment_drafts[0].pieces().len() < ROSTER.len() {
+            if app.deployment_drafts[0]
+                .pieces()
                 .iter()
                 .any(|piece| piece.position == app.cursor)
             {
@@ -1957,7 +2123,7 @@ mod tests {
                 }
             } else {
                 app.handle(KeyCode::Enter);
-                if app.setup.deployments[0].len() < ROSTER.len() {
+                if app.deployment_drafts[0].pieces().len() < ROSTER.len() {
                     if app.cursor.col < 8 {
                         app.handle(KeyCode::Right);
                     } else {
@@ -1967,6 +2133,8 @@ mod tests {
                 }
             }
         }
+        assert_eq!(app.screen, Screen::Deploy(Player::White));
+        app.handle(KeyCode::Char('f'));
         assert_eq!(app.screen, Screen::Handoff(Player::Black, true));
         assert!(app.setup.deployments[0]
             .iter()
@@ -1979,6 +2147,10 @@ mod tests {
     fn completed_deployments_start_a_private_first_turn_handoff() {
         let mut app = App::new();
         app.setup.deployments = [deployment(Player::White), deployment(Player::Black)];
+        app.deployment_drafts = [
+            DeploymentDraft::from_placements(Player::White, deployment(Player::White)).unwrap(),
+            DeploymentDraft::from_placements(Player::Black, deployment(Player::Black)).unwrap(),
+        ];
         app.screen = Screen::Handoff(Player::White, true);
         app.handle(KeyCode::Enter);
         assert!(app.session.is_some());
