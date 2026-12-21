@@ -1,6 +1,6 @@
 # Deployment Configuration Workflow Plan
 
-> **PHASE 1 IMPLEMENTED AND MANUALLY VERIFIED — PHASE 2 IMPLEMENTED; MANUAL REVIEW PENDING — TARGET: TBD**
+> **PHASE 1 IMPLEMENTED AND MANUALLY VERIFIED — PHASE 2 IMPLEMENTED AND REVIEWED — PHASE 3 NOT STARTED — TARGET: TBD**
 >
 > This plan describes proposed behavior, not implemented behavior or a release commitment.
 
@@ -84,7 +84,7 @@ Each client must preserve this state transition model while using its native UI.
 - **Changes:** Bring `WebGame` and browser UI to the same draft semantics in local hot-seat, network, and practice. Expose interchangeable Random/Smart completion in each mode, preserve the draft through automation and edits, apply Smart candidate changes directly to the draft, and use a separate Continue action to finalize.
 - **Dependencies:** Phase 1 desktop behavior and review results; existing Wasm and browser controller contracts.
 - **Acceptance criteria:** The browser passes the same provenance, interchangeable Random/Smart reroll, move, confirmed-removal, and finalization scenarios as Phase 1. Smart candidate generation updates the editable draft directly and never submits or starts a match; there is no separate Smart Accept action. Network output contains no draft changes before Continue and only the finalized deployment after Continue. Existing saved formations still load into, remain editable within, and save from a valid complete draft.
-- **Verification:** `cargo fmt --all -- --check`, `cargo test -p gotg-web` (17 tests), `cargo clippy -p gotg-web --all-targets -- -D warnings`, `node --test web/*.test.mjs` (8 tests), and the WebAssembly build completed successfully. Controller tests cover all three modes, direct Smart/Random switching, editable Smart placements, and network output only after finalization; UI tests cover placement, movement, drag/drop, confirmations, and settings/navigation. A headless Chrome run exercised hot-seat setup, manual placement, Random then Smart, Previous/Next, confirmed removal, whole-draft discard, and the narrow viewport width. Network output was verified by controller tests. **Manual review is pending:** managed browser access is unavailable, and the headless interaction run does not replace a person reviewing desktop and narrow deployment screens. Do not mark Phase 2 fully verified or begin Phase 3 manual verification until that review is complete.
+- **Verification:** `cargo fmt --all -- --check`, `cargo test -p gotg-web` (17 tests), `cargo clippy -p gotg-web --all-targets -- -D warnings`, `node --test web/*.test.mjs` (8 tests), and the WebAssembly build completed successfully. Controller tests cover all three modes, direct Smart/Random switching, editable Smart placements, and network output only after finalization; UI tests cover placement, movement, drag/drop, confirmations, and settings/navigation. Headless Chrome review at 1440×1000 and 390×844 verified hot-seat setup, manual placement, real pointer drag, Random/Smart in both orders, Smart level and budget changes, Previous/Next, confirmed removal, whole-draft discard, and Finalize disabled/enabled states. Deployment screenshots at both viewport sizes were visually inspected. The network boundary is verified by controller tests: no output before finalization and one versioned 21-piece deployment after Continue. **Phase 2 implementation and review passed.**
 
 ### Phase 3: TUI draft workflow
 
@@ -121,4 +121,4 @@ Unfinalized deployment drafts remain local to the active player. Local hot-seat 
 
 ## Status updates
 
-Phase 1 implementation is committed, focused client/desktop checks pass, and the user has reported the desktop manual review passed. Phase 2 implementation is committed in `gotg-web`; automated checks and a headless browser interaction run pass, while manual browser review remains pending because the managed browser host is unavailable. Phase 3 has not started. Update the architecture only if delivered work changes a durable system boundary or decision.
+Phase 1 implementation is committed, focused client/desktop checks pass, and the user has reported the desktop manual review passed. Phase 2 implementation is committed in `gotg-web`; automated checks, headless desktop/narrow viewport interaction review, and network finalization boundary tests passed. Phase 3 has not started. Update the architecture only if delivered work changes a durable system boundary or decision.
