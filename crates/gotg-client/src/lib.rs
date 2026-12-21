@@ -147,6 +147,207 @@ pub struct HotSeatSetup {
     pub deployments: [Vec<DeploymentPiece>; 2],
 }
 
+/// A player's editable deployment before it is submitted to a match.
+///
+/// The draft may be partial while the player places or removes pieces. It is
+/// validated as a complete deployment only when [`Self::finalize`] is called.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DeploymentDraft {
+    player: Player,
+    pieces: Vec<DeploymentPiece>,
+}
+
+/// An invalid edit to a deployment draft.
+#[derive(Clone, Debug, Eq, PartialEq, Error)]
+pub enum DeploymentDraftError {
+    /// A placement or destination is outside this player's home rows.
+    #[error("deployment square is outside the player's home rows")]
+    OutsideHome,
+    /// Another draft piece already occupies the requested square.
+    #[error("deployment square is occupied")]
+    Occupied,
+    /// The requested piece is not currently placed in the draft.
+    #[error("no piece is placed on that square")]
+    PieceNotFound,
+    /// Every roster piece is already placed.
+    #[error("all roster pieces are already placed")]
+    NoUnplacedPiece,
+    /// The piece roster or coordinates in a partial draft are malformed.
+    #[error("partial deployment contains duplicate, unknown, or out-of-zone placements")]
+    InvalidPartialDeployment,
+    /// The final draft is not a valid complete deployment.
+    #[error(transparent)]
+    InvalidCompleteDeployment(#[from] GameError),
+    /// A generated completion moved or removed a piece already in the draft.
+    #[error("completion must preserve every existing draft placement")]
+    CompletionChangedExistingPlacement,
+}
+
+impl DeploymentDraft {
+    /// Creates an empty deployment draft for `player`.
+    pub fn new(player: Player) -> Self {
+        Self {
+            player,
+            pieces: Vec::with_capacity(ROSTER.len()),
+        }
+    }
+
+    /// Creates a draft from existing placements after validating the partial roster.
+    pub fn from_placements(
+        player: Player,
+        pieces: Vec<DeploymentPiece>,
+    ) -> Result<Self, DeploymentDraftError> {
+        let draft = Self { player, pieces };
+        draft.validate_partial()?;
+        Ok(draft)
+    }
+
+    /// Returns the player whose home zone this draft belongs to.
+    pub fn player(&self) -> Player {
+        self.player
+    }
+
+    /// Returns the pieces currently placed in the draft.
+    pub fn pieces(&self) -> &[DeploymentPiece] {
+        &self.pieces
+    }
+
+    /// Returns the first roster piece that has not yet been placed.
+    pub fn next_piece(&self) -> Option<Piece> {
+        ROSTER
+            .iter()
+            .copied()
+            .find(|piece| self.pieces.iter().all(|placed| placed.piece != *piece))
+    }
+
+    /// Returns whether this draft is a complete, valid deployment.
+    pub fn is_complete(&self) -> bool {
+        self.validate_complete().is_ok()
+    }
+
+    /// Places the next unplaced roster piece into an empty home square.
+    pub fn place_next(&mut self, position: Position) -> Result<Piece, DeploymentDraftError> {
+        if !self.in_home(position) {
+            return Err(DeploymentDraftError::OutsideHome);
+        }
+        if self.pieces.iter().any(|placed| placed.position == position) {
+            return Err(DeploymentDraftError::Occupied);
+        }
+        let piece = self
+            .next_piece()
+            .ok_or(DeploymentDraftError::NoUnplacedPiece)?;
+        self.pieces.push(DeploymentPiece { piece, position });
+        Ok(piece)
+    }
+
+    /// Moves a placed piece to an empty square in this player's home zone.
+    pub fn move_piece(&mut self, from: Position, to: Position) -> Result<(), DeploymentDraftError> {
+        if !self.in_home(to) {
+            return Err(DeploymentDraftError::OutsideHome);
+        }
+        if self.pieces.iter().any(|placed| placed.position == to) {
+            return Err(DeploymentDraftError::Occupied);
+        }
+        let Some(piece) = self
+            .pieces
+            .iter_mut()
+            .find(|placed| placed.position == from)
+        else {
+            return Err(DeploymentDraftError::PieceNotFound);
+        };
+        piece.position = to;
+        Ok(())
+    }
+
+    /// Returns a placed piece to the unplaced roster.
+    pub fn remove_piece(
+        &mut self,
+        position: Position,
+    ) -> Result<DeploymentPiece, DeploymentDraftError> {
+        let Some(index) = self
+            .pieces
+            .iter()
+            .position(|placed| placed.position == position)
+        else {
+            return Err(DeploymentDraftError::PieceNotFound);
+        };
+        Ok(self.pieces.remove(index))
+    }
+
+    /// Randomly fills all unplaced roster pieces while preserving current placements.
+    pub fn fill_randomly(&mut self) {
+        let player_index = usize::from(self.player == Player::Black);
+        let mut deployments = [Vec::new(), Vec::new()];
+        deployments[player_index] = std::mem::take(&mut self.pieces);
+        randomize_deployment(&mut deployments, self.player);
+        self.pieces = std::mem::take(&mut deployments[player_index]);
+    }
+
+    /// Applies a complete candidate if it preserves every current placement.
+    pub fn apply_completion(
+        &mut self,
+        candidate: Vec<DeploymentPiece>,
+    ) -> Result<(), DeploymentDraftError> {
+        let completed = Self::from_placements(self.player, candidate)?;
+        completed.validate_complete()?;
+        if self
+            .pieces
+            .iter()
+            .any(|placed| !completed.pieces.contains(placed))
+        {
+            return Err(DeploymentDraftError::CompletionChangedExistingPlacement);
+        }
+        self.pieces = completed.pieces;
+        Ok(())
+    }
+
+    /// Validates and consumes the draft as a complete deployment.
+    pub fn finalize(self) -> Result<Vec<DeploymentPiece>, DeploymentDraftError> {
+        self.validate_complete()?;
+        Ok(self.pieces)
+    }
+
+    fn in_home(&self, position: Position) -> bool {
+        match self.player {
+            Player::White => position.row <= 2,
+            Player::Black => position.row >= 5,
+        }
+    }
+
+    fn validate_partial(&self) -> Result<(), DeploymentDraftError> {
+        let mut roster = ROSTER.to_vec();
+        for placed in &self.pieces {
+            if !self.in_home(placed.position) {
+                return Err(DeploymentDraftError::OutsideHome);
+            }
+            let Some(index) = roster.iter().position(|piece| *piece == placed.piece) else {
+                return Err(DeploymentDraftError::InvalidPartialDeployment);
+            };
+            if self
+                .pieces
+                .iter()
+                .filter(|other| other.position == placed.position)
+                .count()
+                != 1
+            {
+                return Err(DeploymentDraftError::Occupied);
+            }
+            roster.remove(index);
+        }
+        Ok(())
+    }
+
+    fn validate_complete(&self) -> Result<(), DeploymentDraftError> {
+        let deployment: Vec<_> = self
+            .pieces
+            .iter()
+            .map(|placed| (placed.piece, placed.position))
+            .collect();
+        validate_deployment(self.player, &deployment)?;
+        Ok(())
+    }
+}
+
 impl Default for HotSeatSetup {
     fn default() -> Self {
         Self {
@@ -1070,6 +1271,93 @@ mod tests {
                 .collect::<Vec<_>>()
         )
         .is_ok());
+    }
+
+    #[test]
+    fn deployment_draft_supports_place_move_remove_and_refill() {
+        let mut draft = DeploymentDraft::new(Player::White);
+        let first = Position { row: 0, col: 0 };
+        let second = Position { row: 0, col: 1 };
+        let moved = Position { row: 1, col: 1 };
+        assert_eq!(draft.place_next(first), Ok(ARMY[0]));
+        assert_eq!(draft.place_next(second), Ok(ARMY[1]));
+        assert_eq!(draft.next_piece(), Some(ARMY[2]));
+
+        assert_eq!(draft.move_piece(first, moved), Ok(()));
+        assert_eq!(draft.pieces()[0].position, moved);
+        assert_eq!(
+            draft.remove_piece(moved).map(|placed| placed.piece),
+            Ok(ARMY[0])
+        );
+        assert_eq!(draft.next_piece(), Some(ARMY[0]));
+        assert_eq!(draft.place_next(Position { row: 2, col: 8 }), Ok(ARMY[0]));
+
+        let preserved = draft.pieces().to_vec();
+        draft.fill_randomly();
+        assert!(draft.is_complete());
+        assert!(preserved.iter().all(|piece| draft.pieces().contains(piece)));
+        assert_eq!(draft.finalize().map(|pieces| pieces.len()), Ok(ARMY.len()));
+    }
+
+    #[test]
+    fn deployment_draft_completion_preserves_existing_pieces_and_rejects_invalid_edits() {
+        let fixed = DeploymentPiece {
+            piece: ARMY[0],
+            position: Position { row: 5, col: 0 },
+        };
+        let mut draft = DeploymentDraft::from_placements(Player::Black, vec![fixed.clone()])
+            .expect("valid partial deployment");
+        let mut generated = [Vec::new(), Vec::new()];
+        generated[1].push(fixed.clone());
+        randomize_deployment(&mut generated, Player::Black);
+        draft
+            .apply_completion(generated[1].clone())
+            .expect("completion preserves fixed placement");
+        assert!(draft.is_complete());
+        assert!(draft.pieces().contains(&fixed));
+
+        let mut changed = draft.pieces().to_vec();
+        let open_square = (5..8)
+            .flat_map(|row| (0..9).map(move |col| Position { row, col }))
+            .find(|position| {
+                draft
+                    .pieces()
+                    .iter()
+                    .all(|placed| placed.position != *position)
+            })
+            .expect("open Black home square");
+        changed[0].position = open_square;
+        assert_eq!(
+            draft.apply_completion(changed),
+            Err(DeploymentDraftError::CompletionChangedExistingPlacement)
+        );
+        assert_eq!(
+            draft.move_piece(Position { row: 4, col: 0 }, open_square),
+            Err(DeploymentDraftError::PieceNotFound)
+        );
+        assert_eq!(
+            draft.remove_piece(Position { row: 4, col: 0 }),
+            Err(DeploymentDraftError::PieceNotFound)
+        );
+    }
+
+    #[test]
+    fn deployment_draft_finalize_rejects_incomplete_or_invalid_deployments() {
+        let draft = DeploymentDraft::new(Player::White);
+        assert!(matches!(
+            draft.finalize(),
+            Err(DeploymentDraftError::InvalidCompleteDeployment(_))
+        ));
+        assert_eq!(
+            DeploymentDraft::from_placements(
+                Player::White,
+                vec![DeploymentPiece {
+                    piece: ARMY[0],
+                    position: Position { row: 3, col: 0 },
+                }]
+            ),
+            Err(DeploymentDraftError::OutsideHome)
+        );
     }
 
     #[test]
