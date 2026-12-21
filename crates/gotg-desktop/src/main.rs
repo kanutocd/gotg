@@ -1,9 +1,8 @@
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
 use gotg_assets::piece_svg;
 use gotg_client::{
-    is_legal_move_destination, place_deployment_piece, randomize_deployment, ClientConfig,
-    ClientSession, ClientStartupMode, ClientStatus, DeploymentError, HotSeatSetup,
-    NetworkConnection,
+    is_legal_move_destination, ClientConfig, ClientSession, ClientStartupMode, ClientStatus,
+    DeploymentDraft, HotSeatSetup, NetworkConnection,
 };
 use gotg_core::{GameAction, PieceId, PlacedPiece};
 use gotg_intelligence::{
@@ -33,6 +32,31 @@ enum LocalMode {
     Demo,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum FinalizationEffect {
+    SubmitNetwork,
+    StartPractice(Player),
+    Handoff(Player),
+}
+
+fn finalization_effect(networked: bool, mode: LocalMode, player: Player) -> FinalizationEffect {
+    if networked {
+        FinalizationEffect::SubmitNetwork
+    } else if let LocalMode::Practice(human) = mode {
+        FinalizationEffect::StartPractice(human)
+    } else {
+        FinalizationEffect::Handoff(player.opponent())
+    }
+}
+
+fn should_restore_submitted_deployment(
+    deployment_required: bool,
+    deployment_was_submitted: bool,
+    deployment_is_complete: bool,
+) -> bool {
+    deployment_required && deployment_was_submitted && deployment_is_complete
+}
+
 struct GameApp {
     screen: Screen,
     setup: HotSeatSetup,
@@ -47,6 +71,8 @@ struct GameApp {
     network: Option<NetworkConnection>,
     startup_pending: bool,
     local_mode: LocalMode,
+    deployment_draft: Option<DeploymentDraft>,
+    network_deployment_submitted: bool,
     smart_candidate: Option<DeploymentCandidate>,
     smart_ordinal: u64,
     smart_budget: usize,
@@ -94,6 +120,8 @@ impl GameApp {
             config,
             network: None,
             local_mode: LocalMode::HotSeat,
+            deployment_draft: None,
+            network_deployment_submitted: false,
             smart_candidate: None,
             smart_ordinal: 0,
             smart_budget: 32,
@@ -113,7 +141,8 @@ impl GameApp {
                 self.room_code_input = network.credentials.room_code.clone();
                 self.setup.deployments = [Vec::with_capacity(21), Vec::with_capacity(21)];
                 self.session = Some(ClientSession::network(player));
-                self.screen = Screen::Deploy(player);
+                self.network_deployment_submitted = false;
+                self.begin_deployment(player);
                 self.notice = format!(
                     "Room {} as {player:?}. Deploy privately.",
                     network.credentials.room_code
@@ -124,75 +153,148 @@ impl GameApp {
         }
     }
 
-    fn finish_deployment(&mut self, player: Player) {
-        if let Some(network) = &self.network {
-            let command = ClientCommand::Deploy {
-                pieces: self.setup.deployments[usize::from(player == Player::Black)].clone(),
-            };
-            let message = gotg_protocol::ClientMessage {
-                version: gotg_protocol::PROTOCOL_VERSION,
-                command,
-            };
-            if network.commands.send(message).is_ok() {
-                self.screen = Screen::Waiting;
+    fn begin_deployment(&mut self, player: Player) {
+        let placements = self.setup.deployments[usize::from(player == Player::Black)].clone();
+        match DeploymentDraft::from_placements(player, placements) {
+            Ok(draft) => {
+                self.deployment_draft = Some(draft);
+                self.selected = None;
+                self.drag_from = None;
+                self.smart_candidate = None;
+                self.smart_ordinal = 0;
+                self.screen = Screen::Deploy(player);
                 self.notice =
-                    format!("Deployment sent for {player:?}; waiting for the other player.");
-            } else {
-                self.notice = "Network connection closed before deployment was sent.".into();
+                    "Edit your draft, fill remaining pieces, then finalize when ready.".into();
             }
-        } else if let LocalMode::Practice(human) = self.local_mode {
-            let agent = human.opponent();
-            let candidate = PracticePolicy::with_level(
-                0xA17E,
-                CandidateBudget::default(),
-                self.intelligence_level,
-            )
-            .deployment_candidate(agent, &[], 0);
-            match candidate {
-                Ok(candidate) => {
-                    let white = if human == Player::White {
-                        deployment_with_ids(human, &self.setup.deployments[0])
-                    } else {
-                        deployment_with_ids(Player::White, &candidate_deployment(&candidate))
+            Err(error) => {
+                self.deployment_draft = None;
+                self.notice = format!("Could not open deployment draft: {error}");
+            }
+        }
+    }
+
+    fn sync_deployment_draft(&mut self) {
+        if let Some(draft) = &self.deployment_draft {
+            self.setup.deployments[usize::from(draft.player() == Player::Black)] =
+                draft.pieces().to_vec();
+        }
+    }
+
+    fn finalize_deployment(&mut self, player: Player) {
+        let Some(draft) = self.deployment_draft.as_ref() else {
+            self.notice = "No deployment draft is active.".into();
+            return;
+        };
+        if draft.player() != player {
+            self.notice = "The active deployment belongs to the other player.".into();
+            return;
+        }
+        let pieces = match draft.clone().finalize() {
+            Ok(pieces) => pieces,
+            Err(error) => {
+                self.notice =
+                    format!("Complete and validate the deployment before finalizing: {error}");
+                return;
+            }
+        };
+        self.setup.deployments[usize::from(player == Player::Black)] = pieces;
+        match finalization_effect(self.network.is_some(), self.local_mode, player) {
+            FinalizationEffect::SubmitNetwork => {
+                if let Some(network) = &self.network {
+                    let command = ClientCommand::Deploy {
+                        pieces: self.setup.deployments[usize::from(player == Player::Black)]
+                            .clone(),
                     };
-                    let black = if human == Player::Black {
-                        deployment_with_ids(human, &self.setup.deployments[1])
-                    } else {
-                        deployment_with_ids(Player::Black, &candidate_deployment(&candidate))
+                    let message = gotg_protocol::ClientMessage {
+                        version: gotg_protocol::PROTOCOL_VERSION,
+                        command,
                     };
-                    match PracticeMatch::new_with_level(
-                        white,
-                        black,
-                        self.setup.first_player,
-                        human,
-                        0xA17E,
-                        CandidateBudget::default(),
-                        self.intelligence_level,
-                    ) {
-                        Ok(mut game) => {
-                            let initial_agent_error = game.agent_turn().err();
-                            self.local_practice = Some(game);
-                            self.screen = Screen::Playing;
-                            self.notice = initial_agent_error.map_or_else(
-                                || "Local practice match started.".into(),
-                                |error| format!("Practice agent stopped: {error}"),
-                            );
-                        }
-                        Err(error) => {
-                            self.notice = format!("Could not start practice match: {error}")
-                        }
+                    if network.commands.send(message).is_ok() {
+                        self.deployment_draft = None;
+                        self.selected = None;
+                        self.drag_from = None;
+                        self.network_deployment_submitted = true;
+                        self.screen = Screen::Waiting;
+                        self.notice = format!(
+                            "Deployment finalized for {player:?}; waiting for the other player."
+                        );
+                    } else {
+                        self.network_deployment_submitted = false;
+                        self.notice =
+                            "Network connection closed before deployment was sent.".into();
                     }
                 }
-                Err(error) => self.notice = format!("Agent deployment failed: {error}"),
             }
-        } else {
-            self.screen = Screen::Handoff(player.opponent(), true);
+            FinalizationEffect::StartPractice(human) => {
+                self.start_practice_match(human);
+            }
+            FinalizationEffect::Handoff(next_player) => {
+                self.deployment_draft = None;
+                self.selected = None;
+                self.drag_from = None;
+                self.screen = Screen::Handoff(next_player, true);
+                self.notice =
+                    format!("{player:?} finalized deployment. Pass the device privately.");
+            }
+        }
+    }
+
+    fn start_practice_match(&mut self, human: Player) {
+        let agent = human.opponent();
+        let candidate =
+            PracticePolicy::with_level(0xA17E, CandidateBudget::default(), self.intelligence_level)
+                .deployment_candidate(agent, &[], 0);
+        match candidate {
+            Ok(candidate) => {
+                let white = if human == Player::White {
+                    deployment_with_ids(human, &self.setup.deployments[0])
+                } else {
+                    deployment_with_ids(Player::White, &candidate_deployment(&candidate))
+                };
+                let black = if human == Player::Black {
+                    deployment_with_ids(human, &self.setup.deployments[1])
+                } else {
+                    deployment_with_ids(Player::Black, &candidate_deployment(&candidate))
+                };
+                match PracticeMatch::new_with_level(
+                    white,
+                    black,
+                    self.setup.first_player,
+                    human,
+                    0xA17E,
+                    CandidateBudget::default(),
+                    self.intelligence_level,
+                ) {
+                    Ok(mut game) => {
+                        let initial_agent_error = game.agent_turn().err();
+                        self.deployment_draft = None;
+                        self.selected = None;
+                        self.drag_from = None;
+                        self.local_practice = Some(game);
+                        self.screen = Screen::Playing;
+                        self.notice = initial_agent_error.map_or_else(
+                            || "Local practice match started.".into(),
+                            |error| format!("Practice agent stopped: {error}"),
+                        );
+                    }
+                    Err(error) => self.notice = format!("Could not start practice match: {error}"),
+                }
+            }
+            Err(error) => self.notice = format!("Agent deployment failed: {error}"),
         }
     }
 
     fn preview_smart_deployment(&mut self, player: Player) {
-        let army = &self.setup.deployments[usize::from(player == Player::Black)];
-        let manual: Vec<_> = army
+        let Some(draft) = self.deployment_draft.as_ref() else {
+            self.notice = "No deployment draft is active.".into();
+            return;
+        };
+        if draft.player() != player {
+            self.notice = "The active deployment belongs to the other player.".into();
+            return;
+        }
+        let manual: Vec<_> = draft
+            .pieces()
             .iter()
             .map(|piece| ManualPlacement {
                 piece: piece.piece,
@@ -224,12 +326,28 @@ impl GameApp {
     }
 
     fn accept_smart_deployment(&mut self, player: Player) {
-        let Some(candidate) = self.smart_candidate.take() else {
+        let Some(candidate) = self.smart_candidate.as_ref() else {
             return;
         };
-        self.setup.deployments[usize::from(player == Player::Black)] =
-            candidate_deployment(&candidate);
-        self.finish_deployment(player);
+        let Some(draft) = self.deployment_draft.as_mut() else {
+            self.notice = "No deployment draft is active.".into();
+            return;
+        };
+        if draft.player() != player {
+            self.notice = "The active deployment belongs to the other player.".into();
+            return;
+        }
+        match draft.apply_completion(candidate_deployment(candidate)) {
+            Ok(()) => {
+                self.smart_candidate = None;
+                self.selected = None;
+                self.sync_deployment_draft();
+                self.notice =
+                    "Smart candidate accepted into the draft. Review or edit it, then finalize."
+                        .into();
+            }
+            Err(error) => self.notice = format!("Could not apply smart candidate: {error}"),
+        }
     }
 
     fn start_autoplay(&mut self) {
@@ -322,7 +440,16 @@ impl GameApp {
             if let Some((result, _)) = session.last_challenge() {
                 self.notice = format!("Challenge: {result:?}");
             }
-            if deployment_required {
+            let deployment_is_complete = self.network.as_ref().is_some_and(|network| {
+                self.setup.deployments[usize::from(network.credentials.player == Player::Black)]
+                    .len()
+                    == ROSTER.len()
+            });
+            if should_restore_submitted_deployment(
+                deployment_required,
+                self.network_deployment_submitted,
+                deployment_is_complete,
+            ) {
                 if let Some(network) = &self.network {
                     let player = network.credentials.player;
                     let pieces =
@@ -707,7 +834,8 @@ impl eframe::App for GameApp {
                         });
                         if ui.button("Begin local hot-seat").clicked() {
                             self.local_mode = LocalMode::HotSeat;
-                            self.screen = Screen::Deploy(Player::White);
+                            self.setup.deployments = [Vec::with_capacity(21), Vec::with_capacity(21)];
+                            self.begin_deployment(Player::White);
                         }
                         ui.horizontal(|ui| {
                             ui.label("Practice as");
@@ -725,7 +853,7 @@ impl eframe::App for GameApp {
                                 self.local_mode = LocalMode::Practice(human);
                                 self.setup.deployments = [Vec::with_capacity(21), Vec::with_capacity(21)];
                                 self.smart_candidate = None;
-                                self.screen = Screen::Deploy(human);
+                                self.begin_deployment(human);
                             }
                         });
                         if ui.button("Watch two agents play").clicked() {
@@ -756,27 +884,65 @@ impl eframe::App for GameApp {
                     }
                     Screen::Deploy(player) => {
                         ui.horizontal_top(|ui| {
-                            let player_index = usize::from(player == Player::Black);
                             let displayed_army = self.smart_candidate.as_ref().map_or_else(
-                                || self.setup.deployments[player_index].clone(),
+                                || {
+                                    self.deployment_draft
+                                        .as_ref()
+                                        .map_or_else(Vec::new, |draft| draft.pieces().to_vec())
+                                },
                                 candidate_deployment,
                             );
                             let cells: Vec<_> = displayed_army.iter().map(|item| (item.position, player, Some(item.piece))).collect();
-                            if let Some(position) = self.board(ui, &cells, None, None).0 {
+                            if let Some(position) = self.board(ui, &cells, self.selected, None).0 {
                                 if self.smart_candidate.is_some() {
                                     self.notice = "Accept or reroll this preview before editing the manual setup.".into();
-                                } else {
-                                    match place_deployment_piece(&mut self.setup.deployments, player, position) {
-                                        Err(DeploymentError::OutsideHome) => self.notice = "Choose a square in your three home rows.".into(),
-                                        Err(DeploymentError::Occupied) => self.notice = "That square is occupied; choose an empty square.".into(),
-                                        Err(DeploymentError::Complete) => {}
-                                        Ok(piece) => {
-                                            let placed = self.setup.deployments[player_index].len();
-                                            self.notice = format!("Placed {} of 21: {piece:?}", placed);
-                                            if placed == ROSTER.len() && !matches!(self.local_mode, LocalMode::Practice(_)) {
-                                                self.finish_deployment(player);
-                                            }
+                                } else if self
+                                    .deployment_draft
+                                    .as_ref()
+                                    .is_some_and(|draft| draft.pieces().iter().any(|piece| piece.position == position))
+                                {
+                                    self.selected = if self.selected == Some(position) {
+                                        None
+                                    } else {
+                                        Some(position)
+                                    };
+                                    self.notice = if self.selected.is_some() {
+                                        "Piece selected. Click an empty home square to move it, or return it to the unplaced roster.".into()
+                                    } else {
+                                        "Piece deselected.".into()
+                                    };
+                                } else if let Some(from) = self.selected {
+                                    let result = self
+                                        .deployment_draft
+                                        .as_mut()
+                                        .map(|draft| draft.move_piece(from, position));
+                                    match result {
+                                        Some(Ok(())) => {
+                                            self.selected = None;
+                                            self.sync_deployment_draft();
+                                            self.notice = "Piece moved. Continue editing or finalize the deployment.".into();
                                         }
+                                        Some(Err(error)) => self.notice = error.to_string(),
+                                        None => self.notice = "No deployment draft is active.".into(),
+                                    }
+                                } else {
+                                    let result = self
+                                        .deployment_draft
+                                        .as_mut()
+                                        .map(|draft| draft.place_next(position));
+                                    match result {
+                                        Some(Ok(piece)) => {
+                                            let placed = self
+                                                .deployment_draft
+                                                .as_ref()
+                                                .map_or(0, |draft| draft.pieces().len());
+                                            self.sync_deployment_draft();
+                                            self.notice = format!(
+                                                "Placed {piece:?} ({placed}/21). Keep editing or finalize when ready."
+                                            );
+                                        }
+                                        Some(Err(error)) => self.notice = error.to_string(),
+                                        None => self.notice = "No deployment draft is active.".into(),
                                     }
                                 }
                             }
@@ -785,9 +951,24 @@ impl eframe::App for GameApp {
                                 ui.heading(format!("{player:?} deployment"));
                                 ui.label("Your ranks remain hidden from the next player.");
                                 if self.smart_candidate.is_none() {
-                                    if ui.button("Randomize remaining pieces").clicked() {
-                                    randomize_deployment(&mut self.setup.deployments, player);
-                                    self.finish_deployment(player);
+                                    let draft_complete = self
+                                        .deployment_draft
+                                        .as_ref()
+                                        .is_some_and(DeploymentDraft::is_complete);
+                                    let has_unplaced = self
+                                        .deployment_draft
+                                        .as_ref()
+                                        .is_some_and(|draft| draft.next_piece().is_some());
+                                    if ui
+                                        .add_enabled(has_unplaced, egui::Button::new("Randomize remaining pieces"))
+                                        .clicked()
+                                    {
+                                        if let Some(draft) = self.deployment_draft.as_mut() {
+                                            draft.fill_randomly();
+                                        }
+                                        self.sync_deployment_draft();
+                                        self.selected = None;
+                                        self.notice = "Random completion added to the editable draft. Review or edit it, then finalize.".into();
                                     }
                                     ui.separator();
                                     ui.label("Intelligence level");
@@ -826,14 +1007,31 @@ impl eframe::App for GameApp {
                                             ui.selectable_value(&mut self.smart_budget, 32, "Balanced");
                                             ui.selectable_value(&mut self.smart_budget, 128, "Thorough");
                                         });
-                                    if ui.button("Preview smart deployment").clicked() {
+                                    if ui
+                                        .add_enabled(has_unplaced, egui::Button::new("Preview smart deployment"))
+                                        .clicked()
+                                    {
                                         self.preview_smart_deployment(player);
                                     }
-                                    if matches!(self.local_mode, LocalMode::Practice(_))
-                                        && self.setup.deployments[player_index].len() == ROSTER.len()
-                                        && ui.button("Use manual deployment").clicked()
+                                    if self.selected.is_some()
+                                        && ui.button("Return selected piece to unplaced roster").clicked()
                                     {
-                                        self.finish_deployment(player);
+                                        let position = self.selected.take();
+                                        if let (Some(position), Some(draft)) = (position, self.deployment_draft.as_mut()) {
+                                            match draft.remove_piece(position) {
+                                                Ok(piece) => {
+                                                    self.sync_deployment_draft();
+                                                    self.notice = format!("Returned {:?} to the unplaced roster.", piece.piece);
+                                                }
+                                                Err(error) => self.notice = error.to_string(),
+                                            }
+                                        }
+                                    }
+                                    if ui
+                                        .add_enabled(draft_complete, egui::Button::new("Finalize deployment"))
+                                        .clicked()
+                                    {
+                                        self.finalize_deployment(player);
                                     }
                                 } else {
                                     ui.strong(format!("Preview candidate {}", self.smart_ordinal + 1));
@@ -849,9 +1047,13 @@ impl eframe::App for GameApp {
                                 }
                                 ui.separator();
                                 if self.smart_candidate.is_none() {
-                                    if let Some(piece) = ROSTER.get(self.setup.deployments[player_index].len()) {
+                                    if let Some(piece) = self
+                                        .deployment_draft
+                                        .as_ref()
+                                        .and_then(DeploymentDraft::next_piece)
+                                    {
                                         ui.label("Next piece");
-                                        if let Some(texture) = self.textures.get(&(player, *piece)) {
+                                        if let Some(texture) = self.textures.get(&(player, piece)) {
                                             ui.image((texture.id(), Vec2::new(150.0, 100.0)));
                                         }
                                         ui.strong(format!("{piece:?}"));
@@ -861,6 +1063,11 @@ impl eframe::App for GameApp {
                                     "Placed: {}/21",
                                     displayed_army.len()
                                 ));
+                                ui.label(format!(
+                                    "Empty home squares: {}",
+                                    27usize.saturating_sub(displayed_army.len())
+                                ));
+                                ui.label("Click an empty square to place the next piece. Select a placed piece, then click an empty square to move it.");
                                 ui.label(&self.notice);
                             });
                         });
@@ -873,7 +1080,7 @@ impl eframe::App for GameApp {
                             ui.add_space(20.0);
                             if ui.button("Ready — show my board").clicked() {
                                 if setup && player == Player::Black {
-                                    self.screen = Screen::Deploy(Player::Black);
+                                    self.begin_deployment(Player::Black);
                                 } else if setup {
                                     self.start_game();
                                 } else {
@@ -1263,5 +1470,34 @@ fn piece_short(piece: Piece) -> &'static str {
         Piece::Private => "PVT",
         Piece::Spy => "SPY",
         Piece::Flag => "FLG",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finalization_routes_to_network_practice_or_private_hotseat_handoff() {
+        assert_eq!(
+            finalization_effect(true, LocalMode::HotSeat, Player::White),
+            FinalizationEffect::SubmitNetwork
+        );
+        assert_eq!(
+            finalization_effect(false, LocalMode::Practice(Player::Black), Player::Black),
+            FinalizationEffect::StartPractice(Player::Black)
+        );
+        assert_eq!(
+            finalization_effect(false, LocalMode::HotSeat, Player::White),
+            FinalizationEffect::Handoff(Player::Black)
+        );
+    }
+
+    #[test]
+    fn reconnect_only_resubmits_a_previously_finalized_complete_deployment() {
+        assert!(!should_restore_submitted_deployment(true, false, true));
+        assert!(!should_restore_submitted_deployment(true, true, false));
+        assert!(!should_restore_submitted_deployment(false, true, true));
+        assert!(should_restore_submitted_deployment(true, true, true));
     }
 }
