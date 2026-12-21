@@ -64,6 +64,8 @@ struct GameApp {
     selected: Option<Position>,
     drag_from: Option<Position>,
     confirm_resignation: bool,
+    pending_deployment_removal: Option<Position>,
+    confirm_discard_deployment: bool,
     notice: String,
     textures: BTreeMap<(Player, Piece), TextureHandle>,
     config: ClientConfig,
@@ -113,6 +115,8 @@ impl GameApp {
             selected: None,
             drag_from: None,
             confirm_resignation: false,
+            pending_deployment_removal: None,
+            confirm_discard_deployment: false,
             notice: "Choose who moves first, then deploy your army.".into(),
             textures,
             room_code_input: config.room_code.clone().unwrap_or_default(),
@@ -296,6 +300,7 @@ impl GameApp {
         let manual: Vec<_> = draft
             .pieces()
             .iter()
+            .filter(|piece| !draft.is_automated(piece.position))
             .map(|piece| ManualPlacement {
                 piece: piece.piece,
                 position: piece.position,
@@ -955,12 +960,13 @@ impl eframe::App for GameApp {
                                         .deployment_draft
                                         .as_ref()
                                         .is_some_and(DeploymentDraft::is_complete);
-                                    let has_unplaced = self
-                                        .deployment_draft
-                                        .as_ref()
-                                        .is_some_and(|draft| draft.next_piece().is_some());
                                     if ui
-                                        .add_enabled(has_unplaced, egui::Button::new("Randomize remaining pieces"))
+                                        .add_enabled(
+                                            self.deployment_draft
+                                                .as_ref()
+                                                .is_some_and(DeploymentDraft::can_automate),
+                                            egui::Button::new("Randomize / reroll automated pieces"),
+                                        )
                                         .clicked()
                                     {
                                         if let Some(draft) = self.deployment_draft.as_mut() {
@@ -972,6 +978,7 @@ impl eframe::App for GameApp {
                                     }
                                     ui.separator();
                                     ui.label("Intelligence level");
+                                    let old_level = self.intelligence_level;
                                     egui::ComboBox::from_id_salt("intelligence-level")
                                         .selected_text(match self.intelligence_level {
                                             IntelligenceLevel::Practice => "Practice",
@@ -996,6 +1003,7 @@ impl eframe::App for GameApp {
                                             );
                                         });
                                     ui.label("Candidate / recent history budget");
+                                    let old_budget = self.smart_budget;
                                     egui::ComboBox::from_id_salt("smart-budget")
                                         .selected_text(match self.smart_budget {
                                             1 => "Quick",
@@ -1007,25 +1015,33 @@ impl eframe::App for GameApp {
                                             ui.selectable_value(&mut self.smart_budget, 32, "Balanced");
                                             ui.selectable_value(&mut self.smart_budget, 128, "Thorough");
                                         });
+                                    let smart_settings_changed = old_level != self.intelligence_level
+                                        || old_budget != self.smart_budget;
+                                    if smart_settings_changed {
+                                        self.smart_ordinal = 0;
+                                        if self
+                                            .deployment_draft
+                                            .as_ref()
+                                            .is_some_and(DeploymentDraft::can_automate)
+                                        {
+                                            self.preview_smart_deployment(player);
+                                        }
+                                    }
                                     if ui
-                                        .add_enabled(has_unplaced, egui::Button::new("Preview smart deployment"))
+                                        .add_enabled(
+                                            self.deployment_draft
+                                                .as_ref()
+                                                .is_some_and(DeploymentDraft::can_automate),
+                                            egui::Button::new("Preview smart deployment"),
+                                        )
                                         .clicked()
                                     {
                                         self.preview_smart_deployment(player);
                                     }
                                     if self.selected.is_some()
-                                        && ui.button("Return selected piece to unplaced roster").clicked()
+                                        && ui.button("Remove selected piece…").clicked()
                                     {
-                                        let position = self.selected.take();
-                                        if let (Some(position), Some(draft)) = (position, self.deployment_draft.as_mut()) {
-                                            match draft.remove_piece(position) {
-                                                Ok(piece) => {
-                                                    self.sync_deployment_draft();
-                                                    self.notice = format!("Returned {:?} to the unplaced roster.", piece.piece);
-                                                }
-                                                Err(error) => self.notice = error.to_string(),
-                                            }
-                                        }
+                                        self.pending_deployment_removal = self.selected;
                                     }
                                     if ui
                                         .add_enabled(draft_complete, egui::Button::new("Finalize deployment"))
@@ -1033,14 +1049,36 @@ impl eframe::App for GameApp {
                                     {
                                         self.finalize_deployment(player);
                                     }
+                                    let has_draft_pieces = self
+                                        .deployment_draft
+                                        .as_ref()
+                                        .is_some_and(|draft| !draft.pieces().is_empty());
+                                    if ui
+                                        .add_enabled(
+                                            has_draft_pieces,
+                                            egui::Button::new("Discard deployment…"),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.confirm_discard_deployment = true;
+                                    }
                                 } else {
-                                    ui.strong(format!("Preview candidate {}", self.smart_ordinal + 1));
+                                    ui.strong(format!("Smart preview · candidate {}", self.smart_ordinal + 1));
                                     if ui.button("Accept deployment").clicked() {
                                         self.accept_smart_deployment(player);
                                     }
-                                    if ui.button("Show another candidate").clicked() {
-                                        self.reroll_smart_deployment(player);
-                                    }
+                                    ui.horizontal(|ui| {
+                                        if ui
+                                            .add_enabled(self.smart_ordinal > 0, egui::Button::new("Previous"))
+                                            .clicked()
+                                        {
+                                            self.smart_ordinal -= 1;
+                                            self.preview_smart_deployment(player);
+                                        }
+                                        if ui.button("Next").clicked() {
+                                            self.reroll_smart_deployment(player);
+                                        }
+                                    });
                                     if ui.button("Discard preview and keep editing").clicked() {
                                         self.smart_candidate = None;
                                     }
@@ -1219,6 +1257,57 @@ impl eframe::App for GameApp {
                     }
                 }
             });
+
+        if let Some(position) = self.pending_deployment_removal {
+            egui::Window::new("Remove placed piece?")
+                .collapsible(false)
+                .resizable(false)
+                .show(root.ctx(), |ui| {
+                    ui.label("This piece will return to the unplaced roster.");
+                    ui.horizontal(|ui| {
+                        if ui.button("Remove piece").clicked() {
+                            let removed = self
+                                .deployment_draft
+                                .as_mut()
+                                .and_then(|draft| draft.remove_piece(position).ok());
+                            self.pending_deployment_removal = None;
+                            self.selected = None;
+                            if let Some(piece) = removed {
+                                self.sync_deployment_draft();
+                                self.notice =
+                                    format!("Returned {:?} to the unplaced roster.", piece.piece);
+                            }
+                        }
+                        if ui.button("Cancel").clicked() {
+                            self.pending_deployment_removal = None;
+                        }
+                    });
+                });
+        }
+
+        if self.confirm_discard_deployment {
+            egui::Window::new("Discard deployment draft?")
+                .collapsible(false)
+                .resizable(false)
+                .show(root.ctx(), |ui| {
+                    ui.label("All pieces in this draft will return to the unplaced roster.");
+                    ui.horizontal(|ui| {
+                        if ui.button("Discard deployment").clicked() {
+                            if let Some(draft) = self.deployment_draft.as_mut() {
+                                *draft = DeploymentDraft::new(draft.player());
+                            }
+                            self.confirm_discard_deployment = false;
+                            self.smart_candidate = None;
+                            self.selected = None;
+                            self.sync_deployment_draft();
+                            self.notice = "Deployment draft discarded.".into();
+                        }
+                        if ui.button("Keep editing").clicked() {
+                            self.confirm_discard_deployment = false;
+                        }
+                    });
+                });
+        }
     }
 }
 
