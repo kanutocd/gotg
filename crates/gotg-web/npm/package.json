@@ -1,6 +1,6 @@
 {
   "name": "@kanutocd/gotg-web",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "WebAssembly client library for Game of the Generals",
   "homepage": "https://github.com/kanutocd/gotg/tree/main/crates/gotg-web/npm",
   "author": {
