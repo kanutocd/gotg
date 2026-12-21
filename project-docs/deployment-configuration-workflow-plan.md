@@ -1,6 +1,6 @@
 # Deployment Configuration Workflow Plan
 
-> **PHASE 1 IMPLEMENTED AND MANUALLY VERIFIED — PHASE 2 NOT STARTED — TARGET: TBD**
+> **PHASE 1 IMPLEMENTED AND MANUALLY VERIFIED — PHASE 2 IMPLEMENTED; MANUAL REVIEW PENDING — TARGET: TBD**
 >
 > This plan describes proposed behavior, not implemented behavior or a release commitment.
 
@@ -11,7 +11,7 @@ Give players in `gotg-desktop`, `gotg-web`, and `gotg-tui` one consistent deploy
 ## Current codebase baseline
 
 - `gotg-client` provides roster-aware manual placement and random completion helpers, plus UI-neutral provenance-aware `DeploymentDraft` operations for place/move/remove, automated reroll, candidate application, and validated finalization. Manually placed and manually moved pieces are protected while automation-generated placements can be replaced. The draft also tracks repeated roster pieces correctly when determining the next unplaced piece.
-- `gotg-web` has an explicit Continue action after a complete deployment and permits moving deployed pieces. Random completion fills the remaining pieces. Smart deployment is exposed in practice mode; accepting its candidate submits the deployment immediately.
+- `gotg-web` uses `gotg-client::DeploymentDraft` for local hot-seat, network, and practice setup. Random and Smart can fill unplaced pieces and reroll automation-generated placements while preserving manual and manually moved pieces. Smart setting changes and Previous/Next apply candidates directly to the draft. Pieces can be placed, selected and moved, or dragged to another empty home square; removal and whole-draft discard require confirmation. Explicit Finalize / Confirm is enabled only for a complete valid deployment. Network submission occurs only after finalization. Saved formations remain supported.
 - `gotg-desktop` keeps deployment drafts editable and has an explicit finalize action in hot-seat, network, and practice. During setup, players can place a piece by clicking an empty square and move any placed piece either by selecting it and clicking an empty square or by dragging it there. It also supports confirmed removal, random reroll, and Smart deployments applied directly to the draft. Smart level/budget changes and Previous/Next apply another candidate to the automated portion. Discard deployment asks for confirmation. The screen shows the placed count and next unplaced piece; it does not separately label the number of unplaced pieces or the count of automated pieces eligible for reroll.
 - `gotg-tui` advances when manual placement or random completion reaches the full roster. Smart deployment is available in practice, and accepting its candidate starts the practice match immediately.
 - Deployment validity is checked through the existing client/core path. Network deployment is sent in the existing versioned `Deploy` command; the server remains authoritative.
@@ -84,7 +84,7 @@ Each client must preserve this state transition model while using its native UI.
 - **Changes:** Bring `WebGame` and browser UI to the same draft semantics in local hot-seat, network, and practice. Expose interchangeable Random/Smart completion in each mode, preserve the draft through automation and edits, apply Smart candidate changes directly to the draft, and use a separate Continue action to finalize.
 - **Dependencies:** Phase 1 desktop behavior and review results; existing Wasm and browser controller contracts.
 - **Acceptance criteria:** The browser passes the same provenance, interchangeable Random/Smart reroll, move, confirmed-removal, and finalization scenarios as Phase 1. Smart candidate generation updates the editable draft directly and never submits or starts a match; there is no separate Smart Accept action. Network output contains no draft changes before Continue and only the finalized deployment after Continue. Existing saved formations still load into, remain editable within, and save from a valid complete draft.
-- **Verification:** Add controller tests for each mode and JS/UI interaction tests for placement, move/removal, Random/Smart switching, direct Smart generation and reroll, and finalization. Build the Wasm package and run the existing JS checks. Manually review desktop and narrow browser viewports for each relevant deployment control and verify the network payload boundary.
+- **Verification:** `cargo fmt --all -- --check`, `cargo test -p gotg-web` (17 tests), `cargo clippy -p gotg-web --all-targets -- -D warnings`, `node --test web/*.test.mjs` (8 tests), and the WebAssembly build completed successfully. Controller tests cover all three modes, direct Smart/Random switching, editable Smart placements, and network output only after finalization; UI tests cover placement, movement, drag/drop, confirmations, and settings/navigation. **Manual review is pending:** the browser access host was unavailable in this session, so desktop and narrow viewport interactions and the live network payload have not been visually reviewed. Do not mark Phase 2 fully verified or begin Phase 3 manual verification until that review is complete.
 
 ### Phase 3: TUI draft workflow
 
@@ -121,4 +121,4 @@ Unfinalized deployment drafts remain local to the active player. Local hot-seat 
 
 ## Status updates
 
-Phase 1 implementation is committed, focused client/desktop checks pass, and the user has reported the desktop manual review passed. Phase 2 has not started. Update the architecture only if delivered work changes a durable system boundary or decision.
+Phase 1 implementation is committed, focused client/desktop checks pass, and the user has reported the desktop manual review passed. Phase 2 implementation is committed in `gotg-web`; automated checks pass and manual browser review remains pending because no browser host was available. Phase 3 has not started. Update the architecture only if delivered work changes a durable system boundary or decision.
