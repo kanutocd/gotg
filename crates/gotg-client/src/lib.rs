@@ -1466,6 +1466,13 @@ mod tests {
             .iter()
             .all(|placed| draft.pieces().contains(placed)));
 
+        draft.fill_randomly();
+        assert!(draft.is_complete());
+        assert_eq!(draft.automated_count(), ARMY.len() - protected.len());
+        assert!(protected
+            .iter()
+            .all(|placed| draft.pieces().contains(placed)));
+
         draft
             .remove_piece(moved_position)
             .expect("remove protected placement");
