@@ -64,7 +64,7 @@ jobs:
         run: |
           set -e
           requested="$(printf '%s' "$REQUESTED_PACKAGES" | tr -d '[:space:]')"
-          release_order=(gotg-core gotg-assets gotg-protocol gotg-client gotg-server gotg-tui gotg-desktop gotg-web)
+          release_order=(gotg-core gotg-assets gotg-protocol gotg-client gotg-server gotg-intelligence gotg-tui gotg-desktop gotg-web)
 
           if [ -n "$requested" ]; then
             IFS=, read -r -a selected <<< "$requested"
