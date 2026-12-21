@@ -155,6 +155,7 @@ pub struct HotSeatSetup {
 pub struct DeploymentDraft {
     player: Player,
     pieces: Vec<DeploymentPiece>,
+    automated_positions: std::collections::BTreeSet<Position>,
 }
 
 /// An invalid edit to a deployment draft.
@@ -189,6 +190,7 @@ impl DeploymentDraft {
         Self {
             player,
             pieces: Vec::with_capacity(ROSTER.len()),
+            automated_positions: std::collections::BTreeSet::new(),
         }
     }
 
@@ -197,7 +199,11 @@ impl DeploymentDraft {
         player: Player,
         pieces: Vec<DeploymentPiece>,
     ) -> Result<Self, DeploymentDraftError> {
-        let draft = Self { player, pieces };
+        let draft = Self {
+            player,
+            pieces,
+            automated_positions: std::collections::BTreeSet::new(),
+        };
         draft.validate_partial()?;
         Ok(draft)
     }
@@ -212,12 +218,36 @@ impl DeploymentDraft {
         &self.pieces
     }
 
+    /// Returns the number of pieces currently placed by automation.
+    pub fn automated_count(&self) -> usize {
+        self.automated_positions.len()
+    }
+
+    /// Returns whether the piece at `position` was placed by automation and
+    /// has not since been moved by the player.
+    pub fn is_automated(&self, position: Position) -> bool {
+        self.automated_positions.contains(&position)
+    }
+
+    /// Returns whether another automated completion can place or reroll pieces.
+    pub fn can_automate(&self) -> bool {
+        self.next_piece().is_some() || !self.automated_positions.is_empty()
+    }
+
     /// Returns the first roster piece that has not yet been placed.
     pub fn next_piece(&self) -> Option<Piece> {
-        ROSTER
-            .iter()
-            .copied()
-            .find(|piece| self.pieces.iter().all(|placed| placed.piece != *piece))
+        ROSTER.iter().enumerate().find_map(|(index, piece)| {
+            let required_count = ROSTER[..=index]
+                .iter()
+                .filter(|roster_piece| *roster_piece == piece)
+                .count();
+            let placed_count = self
+                .pieces
+                .iter()
+                .filter(|placed| placed.piece == *piece)
+                .count();
+            (placed_count < required_count).then_some(*piece)
+        })
     }
 
     /// Returns whether this draft is a complete, valid deployment.
@@ -256,6 +286,7 @@ impl DeploymentDraft {
             return Err(DeploymentDraftError::PieceNotFound);
         };
         piece.position = to;
+        self.automated_positions.remove(&from);
         Ok(())
     }
 
@@ -271,33 +302,60 @@ impl DeploymentDraft {
         else {
             return Err(DeploymentDraftError::PieceNotFound);
         };
-        Ok(self.pieces.remove(index))
+        let removed = self.pieces.remove(index);
+        self.automated_positions.remove(&position);
+        Ok(removed)
     }
 
-    /// Randomly fills all unplaced roster pieces while preserving current placements.
+    /// Randomly fills unplaced pieces and rerolls automation-generated placements.
+    /// Manually placed and manually adjusted pieces remain fixed.
     pub fn fill_randomly(&mut self) {
         let player_index = usize::from(self.player == Player::Black);
         let mut deployments = [Vec::new(), Vec::new()];
-        deployments[player_index] = std::mem::take(&mut self.pieces);
+        let protected: Vec<_> = self
+            .pieces
+            .iter()
+            .filter(|placed| !self.automated_positions.contains(&placed.position))
+            .cloned()
+            .collect();
+        deployments[player_index] = protected.clone();
         randomize_deployment(&mut deployments, self.player);
         self.pieces = std::mem::take(&mut deployments[player_index]);
+        self.automated_positions = self
+            .pieces
+            .iter()
+            .filter(|placed| !protected.contains(placed))
+            .map(|placed| placed.position)
+            .collect();
     }
 
-    /// Applies a complete candidate if it preserves every current placement.
+    /// Applies a complete candidate if it preserves every manual placement.
+    /// Existing automation-generated placements are replaced by the candidate.
     pub fn apply_completion(
         &mut self,
         candidate: Vec<DeploymentPiece>,
     ) -> Result<(), DeploymentDraftError> {
         let completed = Self::from_placements(self.player, candidate)?;
         completed.validate_complete()?;
-        if self
+        let protected: Vec<_> = self
             .pieces
+            .iter()
+            .filter(|placed| !self.automated_positions.contains(&placed.position))
+            .cloned()
+            .collect();
+        if protected
             .iter()
             .any(|placed| !completed.pieces.contains(placed))
         {
             return Err(DeploymentDraftError::CompletionChangedExistingPlacement);
         }
         self.pieces = completed.pieces;
+        self.automated_positions = self
+            .pieces
+            .iter()
+            .filter(|placed| !protected.contains(placed))
+            .map(|placed| placed.position)
+            .collect();
         Ok(())
     }
 
@@ -1339,6 +1397,79 @@ mod tests {
             draft.remove_piece(Position { row: 4, col: 0 }),
             Err(DeploymentDraftError::PieceNotFound)
         );
+    }
+
+    #[test]
+    fn deployment_draft_rerolls_automated_pieces_but_protects_manual_edits() {
+        let manual_position = Position { row: 0, col: 0 };
+        let mut draft = DeploymentDraft::new(Player::White);
+        assert_eq!(draft.place_next(manual_position), Ok(ARMY[0]));
+        draft.fill_randomly();
+        assert!(draft.is_complete());
+        assert_eq!(draft.automated_count(), ARMY.len() - 1);
+        assert!(draft.can_automate());
+        assert!(draft.pieces().contains(&DeploymentPiece {
+            piece: ARMY[0],
+            position: manual_position
+        }));
+
+        let automated = draft
+            .pieces()
+            .iter()
+            .find(|placed| placed.piece != ARMY[0])
+            .expect("one automated placement")
+            .position;
+        let moved_position = (0..3)
+            .flat_map(|row| (0..9).map(move |col| Position { row, col }))
+            .find(|position| {
+                draft
+                    .pieces()
+                    .iter()
+                    .all(|placed| placed.position != *position)
+            })
+            .expect("six home squares remain open");
+        draft
+            .move_piece(automated, moved_position)
+            .expect("move automated placement");
+        assert_eq!(draft.automated_count(), ARMY.len() - 2);
+        let protected_move = draft
+            .pieces()
+            .iter()
+            .find(|placed| placed.position == moved_position)
+            .cloned()
+            .expect("moved placement");
+
+        draft.fill_randomly();
+        assert!(draft.is_complete());
+        assert_eq!(draft.automated_count(), ARMY.len() - 2);
+        assert!(draft.pieces().contains(&protected_move));
+        assert!(draft
+            .pieces()
+            .iter()
+            .any(|placed| { placed.piece == ARMY[0] && placed.position == manual_position }));
+
+        let protected: Vec<_> = draft
+            .pieces()
+            .iter()
+            .filter(|placed| !draft.is_automated(placed.position))
+            .cloned()
+            .collect();
+        let mut generated = [Vec::new(), Vec::new()];
+        generated[0] = protected.clone();
+        randomize_deployment(&mut generated, Player::White);
+        draft
+            .apply_completion(generated[0].clone())
+            .expect("smart candidate replaces automated placements");
+        assert_eq!(draft.automated_count(), ARMY.len() - protected.len());
+        assert!(protected
+            .iter()
+            .all(|placed| draft.pieces().contains(placed)));
+
+        draft
+            .remove_piece(moved_position)
+            .expect("remove protected placement");
+        assert_eq!(draft.automated_count(), ARMY.len() - 2);
+        assert_eq!(draft.next_piece(), Some(protected_move.piece));
     }
 
     #[test]
