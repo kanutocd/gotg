@@ -14,7 +14,7 @@ on:
         description: "Comma-separated crate names to publish, in dependency order"
         required: false
         type: string
-        default: "gotg-core,gotg-assets,gotg-protocol,gotg-client,gotg-server,gotg-tui,gotg-desktop,gotg-web"
+        default: "gotg-core,gotg-assets,gotg-protocol,gotg-client,gotg-server,gotg-intelligence,gotg-tui,gotg-desktop,gotg-web"
 
 permissions:
   contents: read
@@ -70,7 +70,7 @@ jobs:
             IFS=, read -r -a selected <<< "$requested"
             for package in "${selected[@]}"; do
               case "$package" in
-                gotg-core|gotg-assets|gotg-protocol|gotg-client|gotg-server|gotg-tui|gotg-desktop|gotg-web) ;;
+                gotg-core|gotg-assets|gotg-protocol|gotg-client|gotg-server|gotg-intelligence|gotg-tui|gotg-desktop|gotg-web) ;;
                 *) echo "Unknown crate in packages input: $package"; exit 1 ;;
               esac
             done
