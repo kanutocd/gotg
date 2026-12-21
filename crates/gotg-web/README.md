@@ -33,11 +33,14 @@ const state = JSON.parse(game.state_json());
 ```
 
 The repository browser demo also offers **Practice against intelligence**.
-Choose a side, first player, policy tier, and decision budget. During setup,
-preview a smart deployment, reroll it while preserving manual placements,
-accept it to start the match, or discard it and continue editing. The local
-agent receives only its own player view; browser match state exposes only the
-human's redacted view.
+Choose a side and first player. During any deployment setup, Random and Smart
+can fill unplaced pieces and reroll automation-generated placements while
+preserving manual and manually moved pieces. Smart level and budget changes,
+plus Previous/Next, apply a candidate directly to the editable draft; there is
+no separate Accept step. Players can move or remove deployed pieces, then
+finalize or discard the draft. In practice mode, the selected Smart tier and
+budget also configure the in-game agent. The local agent receives only its own
+player view; browser match state exposes only the human's redacted view.
 
 For the repository's complete static demo, use `./crates/gotg-web/build.sh` from
 the workspace root. It also refreshes the generated files in `npm/pkg`, which

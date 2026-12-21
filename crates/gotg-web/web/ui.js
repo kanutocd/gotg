@@ -1,5 +1,13 @@
 import init, { WebGame } from "./pkg/gotg_web.js";
 import { createMatchLibrary, MATCH_LIBRARY_KEY } from "./match-library.mjs";
+import {
+  clickDeploymentSquare,
+  deploymentControls,
+  discardDeployment,
+  navigateSmartDeployment,
+  removeSelectedDeploymentPiece,
+  setSmartDeploymentSettings,
+} from "./deployment-controls.mjs";
 
 const assets = "./assets/pieces/";
 const pieceFiles = {
@@ -306,8 +314,8 @@ function render() {
     } catch (error) {
       storageError = error.message ?? String(error);
     }
-    const preview = current.deployment_preview;
-    const complete = current.placed === 21 && !preview;
+    const controls = deploymentControls(current);
+    const complete = controls.complete;
     const savedOptions = formations.map((formation, index) => {
       const name = typeof formation?.name === "string" ? formation.name : `Invalid formation ${index + 1}`;
       return `<option value="${index}">${escapeHtml(name)}</option>`;
@@ -318,14 +326,36 @@ function render() {
         <h2>${current.player} deployment</h2>
         <p>Your layout stays private. Saved formations stay in this browser.</p>
         ${current.practice ? `<p>Against ${escapeHtml(current.intelligence_level)} intelligence · budget ${current.intelligence_budget}</p>` : ""}
-        ${preview ? `<p role="status">Smart deployment preview ${Number(current.candidate_ordinal) + 1}. Review before accepting.</p>` : ""}
-        <img class="piece-preview" src="${assets}GotG-${pieceFiles[current.next_piece] ?? "001"}${current.player === "White" ? "W" : "B"}.svg" alt="Current piece" onerror="this.hidden=true" ${complete || preview ? "hidden" : ""}/>
-        <p>${preview ? "Candidate ready for review" : `Next: <strong>${current.next_piece ?? "Complete"}</strong>`}</p>
-        <p>${preview ? "Candidate formation: 21 of 21 pieces" : `${current.placed} of 21 placed`}</p>
+        <img class="piece-preview" src="${assets}GotG-${pieceFiles[current.next_piece] ?? "001"}${current.player === "White" ? "W" : "B"}.svg" alt="Current piece" onerror="this.hidden=true" ${complete ? "hidden" : ""}/>
+        <p>Next: <strong>${current.next_piece ?? "Complete"}</strong></p>
+        <p>Placed: ${current.placed} of 21 · Unplaced: ${controls.unplaced}</p>
         ${current.network ? `<p>Room code: <strong>${escapeHtml(roomCode)}</strong></p>` : ""}
-        ${preview ? `<div class="controls"><button class="primary" id="accept-smart">Accept deployment</button><button id="reroll-smart">Show another candidate</button><button id="discard-smart">Discard preview and keep editing</button></div>` : `<button id="random-deploy" ${complete ? "disabled" : ""}>Randomize remaining pieces</button>${current.practice ? `<button id="preview-smart" ${complete ? "disabled" : ""}>Preview smart deployment</button>` : ""}`}
-        <p class="notice">${preview ? "Review the candidate above before accepting." : complete ? "Select a piece and an empty home square to adjust this formation." : "Click an empty square in your three home rows."}</p>
-        <section class="formation-controls" ${preview ? "hidden" : ""}>
+        <p>Automation can ${controls.canAutomate ? "place unplaced pieces or reroll generated placements" : "be used after you leave a piece unplaced"}.</p>
+        <div class="controls"><button id="random-deploy" ${!controls.canAutomate ? "disabled" : ""}>Random: Deploy / reroll</button></div>
+        <section class="deployment-settings">
+          <h3>Smart deployment</h3>
+          <p>Changing either setting or choosing Previous/Next applies a Smart deployment to this draft.</p>
+          <div class="controls">
+            <label>Level<select id="deployment-level">
+              <option value="practice" ${current.intelligence_level === "practice" ? "selected" : ""}>Practice</option>
+              <option value="standard" ${current.intelligence_level === "standard" ? "selected" : ""}>Standard</option>
+              <option value="strong" ${current.intelligence_level === "strong" ? "selected" : ""}>Strong</option>
+            </select></label>
+            <label>Budget<select id="deployment-budget">
+              <option value="1" ${current.intelligence_budget === 1 ? "selected" : ""}>Quick</option>
+              <option value="32" ${current.intelligence_budget === 32 ? "selected" : ""}>Balanced</option>
+              <option value="128" ${current.intelligence_budget === 128 ? "selected" : ""}>Thorough</option>
+            </select></label>
+          </div>
+          <p>Candidate ${current.candidate_ordinal + 1}</p>
+          <div class="controls">
+            <button id="previous-smart" ${!controls.previousEnabled ? "disabled" : ""}>Previous</button>
+            <button id="next-smart" ${!controls.nextEnabled ? "disabled" : ""}>Next</button>
+          </div>
+        </section>
+        <p class="notice">${complete ? "Select and move any placed piece, or drag it to another home square, to adjust this formation." : "Click an empty square in your three home rows to place the next piece. Select and move any placed piece, or drag it to another home square."}</p>
+        ${selectedDeployment ? `<button id="remove-deployment-piece">Remove selected piece…</button>` : ""}
+        <section class="formation-controls">
           <h3>Saved formations</h3>
           ${storageError ? `<p role="alert">Could not read saved formations: ${escapeHtml(storageError)}</p><button id="reset-formations">Clear unreadable saved data</button>` : ""}
           <div class="controls">
@@ -339,7 +369,10 @@ function render() {
             <button id="overwrite-formation" ${!complete || !formations.length || storageError ? "disabled" : ""}>Overwrite selected</button>
           </div>
         </section>
-        ${preview ? "" : `<button class="primary" id="continue-deployment" ${!complete ? "disabled" : ""}>Continue</button>`}
+        <div class="controls">
+          <button class="primary" id="continue-deployment" ${!controls.continueEnabled ? "disabled" : ""}>Finalize / Confirm deployment</button>
+          <button id="discard-deployment" ${!controls.discardEnabled ? "disabled" : ""}>Discard deployment…</button>
+        </div>
       </aside>
     </section>`;
     const selectedFormation = () => {
@@ -364,42 +397,50 @@ function render() {
       game.random_deploy();
       render();
     });
-    app.querySelector("#preview-smart")?.addEventListener("click", () => {
-      game.preview_smart_deployment();
+    const updateDeploymentIntelligence = () => {
+      setSmartDeploymentSettings(
+        game,
+        app.querySelector("#deployment-level").value,
+        Number(app.querySelector("#deployment-budget").value),
+      );
+      selectedDeployment = null;
+      render();
+    };
+    app.querySelector("#deployment-level").addEventListener("change", updateDeploymentIntelligence);
+    app.querySelector("#deployment-budget").addEventListener("change", updateDeploymentIntelligence);
+    app.querySelector("#previous-smart").addEventListener("click", () => {
+      navigateSmartDeployment(game, "previous");
+      selectedDeployment = null;
       render();
     });
-    app.querySelector("#accept-smart")?.addEventListener("click", () => {
-      game.accept_smart_deployment();
+    app.querySelector("#next-smart").addEventListener("click", () => {
+      navigateSmartDeployment(game, "next");
+      selectedDeployment = null;
       render();
     });
-    app.querySelector("#reroll-smart")?.addEventListener("click", () => {
-      game.reroll_smart_deployment();
+    app.querySelector("#remove-deployment-piece")?.addEventListener("click", () => {
+      selectedDeployment = removeSelectedDeploymentPiece(
+        game,
+        selectedDeployment,
+        (message) => window.confirm(message),
+      );
       render();
     });
-    app.querySelector("#discard-smart")?.addEventListener("click", () => {
-      game.discard_smart_deployment();
+    app.querySelector("#discard-deployment").addEventListener("click", () => {
+      if (discardDeployment(game, current.placed, (message) => window.confirm(message))) {
+        selectedDeployment = null;
+      }
       render();
     });
     app.querySelectorAll(".square").forEach((button) => button.addEventListener("click", () => {
-      if (preview) return;
       const row = Number(button.dataset.row), col = Number(button.dataset.col);
-      if (complete) {
-        const piece = current.deployment.find((item) => item.position.row === row && item.position.col === col);
-        if (!selectedDeployment) {
-          if (piece) {
-            selectedDeployment = { row, col };
-            game.set_notice("Piece selected. Choose an empty square in your home rows.");
-          }
-        } else if (piece) {
-          selectedDeployment = { row, col };
-          game.set_notice("Piece selected. Choose an empty square in your home rows.");
-        } else {
-          game.move_deployment_piece(selectedDeployment.row, selectedDeployment.col, row, col);
-          selectedDeployment = null;
-        }
-      } else {
-        game.deploy(row, col);
-      }
+      selectedDeployment = clickDeploymentSquare(
+        game,
+        current.deployment,
+        selectedDeployment,
+        row,
+        col,
+      );
       render();
     }));
     app.querySelector("#load-formation").addEventListener("click", () => {
