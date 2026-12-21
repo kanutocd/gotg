@@ -258,13 +258,19 @@ button:disabled {
   width: 28px;
 }
 
+.board td {
+  padding: 0;
+}
+
 .square {
+  display: grid;
+  width: 100%;
   aspect-ratio: 1 / 1;
   padding: 2px;
   border: 1px solid #594a35;
   cursor: pointer;
   text-align: center;
-  vertical-align: middle;
+  place-items: center;
   touch-action: none;
   user-select: none;
 }
@@ -275,6 +281,21 @@ button:disabled {
 
 .square.dark {
   background: #927a57;
+}
+
+.square.deployment-legal {
+  border-color: #d4b775;
+}
+
+.square.deployment-unavailable {
+  cursor: not-allowed;
+  opacity: .28;
+  filter: grayscale(.6);
+  pointer-events: none;
+}
+
+.square.deployment-unavailable:hover {
+  box-shadow: none;
 }
 
 .square:hover {
@@ -309,6 +330,32 @@ button:disabled {
   object-fit: contain;
   pointer-events: none;
   -webkit-user-drag: none;
+}
+
+.piece-mask {
+  display: grid;
+  width: 100%;
+  height: 100%;
+  align-content: center;
+  justify-items: center;
+  gap: 2px;
+  border: 1px solid #76684f;
+  background: repeating-linear-gradient(135deg, #211f1b 0 8px, #38332a 8px 16px);
+  color: #f1e8d4;
+  font-family: system-ui, sans-serif;
+}
+
+.piece-mask-mark {
+  font-size: clamp(1.2rem, 2.5vw, 2rem);
+  font-weight: 800;
+  line-height: .9;
+}
+
+.piece-mask-caption {
+  font-size: clamp(.42rem, .65vw, .62rem);
+  font-weight: 700;
+  letter-spacing: .08em;
+  line-height: 1;
 }
 
 .piece-label {

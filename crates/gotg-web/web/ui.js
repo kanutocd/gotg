@@ -131,11 +131,20 @@ function boardMarkup(view, deployment, cursor = null, deploymentOwner = "White")
     html += `<tr><th scope="row">${row}</th>`;
     for (let col = 0; col < 9; col++) {
       const piece = pieces.find((item) => item.position.row === row && item.position.col === col);
+      const inDeploymentZone = deploymentOwner === "White" ? row <= 2 : row >= 5;
+      const unavailable = !view && !inDeploymentZone;
       const highlighted = (cursor && cursor.row === row && cursor.col === col) || (view && selected && selected.row === row && selected.col === col);
       let content = "";
-      if (piece) content = piece.visible ? icon(piece.visible, piece.owner) : `<span class="piece-label" aria-label="Hidden opposing piece">···</span>`;
-      const label = piece ? (piece.visible ? `${piece.owner} ${shortNames[piece.visible] ?? piece.visible}` : "Hidden opposing piece") : `Empty square ${String.fromCharCode(65 + col)}${row}`;
-      html += `<td><button class="square ${(row + col) % 2 ? "dark" : "light"}${highlighted ? " selected" : ""}" data-row="${row}" data-col="${col}" aria-pressed="${Boolean(highlighted)}" aria-label="${label}">${content}</button></td>`;
+      if (piece) content = piece.visible
+        ? icon(piece.visible, piece.owner)
+        : `<span class="piece-mask" role="img" aria-label="Hidden opposing piece"><span class="piece-mask-mark" aria-hidden="true">?</span><span class="piece-mask-caption" aria-hidden="true">HIDDEN</span></span>`;
+      const label = unavailable
+        ? `Unavailable square ${String.fromCharCode(65 + col)}${row}; outside ${deploymentOwner}'s home rows`
+        : piece
+          ? (piece.visible ? `${piece.owner} ${shortNames[piece.visible] ?? piece.visible}` : "Hidden opposing piece")
+          : `Empty square ${String.fromCharCode(65 + col)}${row}`;
+      const deploymentClass = view ? "" : inDeploymentZone ? " deployment-legal" : " deployment-unavailable";
+      html += `<td><button class="square ${(row + col) % 2 ? "dark" : "light"}${deploymentClass}${highlighted ? " selected" : ""}" data-row="${row}" data-col="${col}" aria-pressed="${Boolean(highlighted)}" aria-label="${label}" ${unavailable ? "disabled" : ""}>${content}</button></td>`;
     }
     html += `</tr>`;
   }
