@@ -32,12 +32,35 @@ export function clickDeploymentSquare(game, deployment, selected, row, col) {
   return null;
 }
 
-export function dragDeploymentPiece(game, deployment, from, to, player) {
-  if (!from || !to) return false;
+export function deploymentDragTargets(deployment, from, player) {
+  if (!from || (player !== "White" && player !== "Black")) return [];
   const source = deployment.find((item) => item.position.row === from.row && item.position.col === from.col);
-  const targetOccupied = deployment.some((item) => item.position.row === to.row && item.position.col === to.col);
-  const homeRows = player === "White" ? to.row <= 2 : to.row >= 5;
-  if (!source || targetOccupied || !homeRows) return false;
+  const sourceInHome = player === "White" ? from.row <= 2 : from.row >= 5;
+  if (!source || !sourceInHome) return [];
+  const firstRow = player === "White" ? 0 : 5;
+  const lastRow = player === "White" ? 2 : 7;
+  const occupied = new Set(deployment.map(({ position }) => String(position.row) + "," + String(position.col)));
+  const targets = [];
+  for (let row = firstRow; row <= lastRow; row += 1) {
+    for (let col = 0; col < 9; col += 1) {
+      if (!occupied.has(String(row) + "," + String(col))) targets.push({ row, col });
+    }
+  }
+  return targets;
+}
+
+export function updateDeploymentDragHighlights(squares, targets, hoveredSquare = null) {
+  for (const square of squares) {
+    const row = Number(square.dataset.row), col = Number(square.dataset.col);
+    const isLegalTarget = targets.some((item) => item.row === row && item.col === col);
+    square.classList.toggle("drag-target", isLegalTarget);
+    square.classList.toggle("drag-hover", isLegalTarget && square === hoveredSquare);
+  }
+}
+
+export function dragDeploymentPiece(game, deployment, from, to, player) {
+  const legalTargets = deploymentDragTargets(deployment, from, player);
+  if (!to || !legalTargets.some((target) => target.row === to.row && target.col === to.col)) return false;
   game.move_deployment_piece(from.row, from.col, to.row, to.col);
   return true;
 }

@@ -5,6 +5,8 @@ import {
   deploymentControls,
   discardDeployment,
   dragDeploymentPiece,
+  deploymentDragTargets,
+  updateDeploymentDragHighlights,
   navigateSmartDeployment,
   removeSelectedDeploymentPiece,
   setSmartDeploymentSettings,
@@ -179,6 +181,7 @@ function renderDemo(current) {
     return;
   }
   const status = frame.state.InProgress;
+  const result = frame.state.Finished;
   const canAdvance = !current.demo_finished && !current.autoplay_step_limit_reached;
   const transition = frame.last_transition;
   const actor = transition?.action?.Move?.player ?? "Agent";
@@ -191,7 +194,7 @@ function renderDemo(current) {
       <h2>Watch two agents play</h2>
       <p>Local demo: both armies and their ranks are visible. Neither agent receives this display frame.</p>
       <p>White · ${escapeHtml(current.autoplay_levels?.[0] ?? "unknown")}<br/>Black · ${escapeHtml(current.autoplay_levels?.[1] ?? "unknown")}<br/>Decision budget · ${current.autoplay_budget}</p>
-      <p>${status ? `${status.turn} agent to move` : current.demo_finished ? "Game finished." : "Demo stopped."}</p>
+      <p>${status ? `${status.turn} agent to move` : result ? outcomeLabel(result) : current.demo_finished ? "Game finished." : "Demo stopped."}</p>
       <p>Steps · ${current.autoplay_steps} / ${current.autoplay_step_limit}</p>
       <div class="controls">
         ${autoplayTimer === null
@@ -437,15 +440,17 @@ function render() {
       button.addEventListener("pointerdown", (event) => {
         const from = { row: Number(button.dataset.row), col: Number(button.dataset.col) };
         if (!current.deployment.some((item) => item.position.row === from.row && item.position.col === from.col)) return;
-        activeDrag = { from, source: button, startX: event.clientX, startY: event.clientY, moved: false };
+        const targets = deploymentDragTargets(current.deployment, from, current.player);
+        activeDrag = { from, source: button, targets, startX: event.clientX, startY: event.clientY, moved: false };
         button.classList.add("drag-source");
+        updateDeploymentDragHighlights(app.querySelectorAll(".square"), targets);
         button.setPointerCapture(event.pointerId);
       });
       button.addEventListener("pointermove", (event) => {
         if (activeDrag?.source !== button) return;
         if (Math.hypot(event.clientX - activeDrag.startX, event.clientY - activeDrag.startY) > 6) activeDrag.moved = true;
         const target = document.elementFromPoint(event.clientX, event.clientY)?.closest(".square");
-        app.querySelectorAll(".square").forEach((square) => square.classList.toggle("drag-hover", square === target));
+        updateDeploymentDragHighlights(app.querySelectorAll(".square"), activeDrag.targets, target);
       });
       button.addEventListener("pointerup", (event) => {
         if (!activeDrag) return;
@@ -453,7 +458,8 @@ function render() {
         const target = document.elementFromPoint(event.clientX, event.clientY)?.closest(".square");
         const to = target && { row: Number(target.dataset.row), col: Number(target.dataset.col) };
         activeDrag = null;
-        app.querySelectorAll(".square").forEach((square) => square.classList.remove("drag-source", "drag-hover"));
+        app.querySelectorAll(".square").forEach((square) => square.classList.remove("drag-source"));
+        updateDeploymentDragHighlights(app.querySelectorAll(".square"), []);
         if (!moved) return;
         suppressClickAfterDrag = true;
         window.setTimeout(() => { suppressClickAfterDrag = false; }, 0);
@@ -465,7 +471,8 @@ function render() {
       button.addEventListener("pointercancel", () => {
         if (!activeDrag) return;
         activeDrag = null;
-        app.querySelectorAll(".square").forEach((square) => square.classList.remove("drag-source", "drag-hover"));
+        app.querySelectorAll(".square").forEach((square) => square.classList.remove("drag-source"));
+        updateDeploymentDragHighlights(app.querySelectorAll(".square"), []);
       });
       button.addEventListener("click", () => {
       if (suppressClickAfterDrag) { suppressClickAfterDrag = false; return; }
