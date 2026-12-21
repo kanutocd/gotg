@@ -75,7 +75,6 @@ struct GameApp {
     local_mode: LocalMode,
     deployment_draft: Option<DeploymentDraft>,
     network_deployment_submitted: bool,
-    smart_candidate: Option<DeploymentCandidate>,
     smart_ordinal: u64,
     smart_budget: usize,
     intelligence_level: IntelligenceLevel,
@@ -126,7 +125,6 @@ impl GameApp {
             local_mode: LocalMode::HotSeat,
             deployment_draft: None,
             network_deployment_submitted: false,
-            smart_candidate: None,
             smart_ordinal: 0,
             smart_budget: 32,
             intelligence_level: IntelligenceLevel::Practice,
@@ -164,7 +162,6 @@ impl GameApp {
                 self.deployment_draft = Some(draft);
                 self.selected = None;
                 self.drag_from = None;
-                self.smart_candidate = None;
                 self.smart_ordinal = 0;
                 self.screen = Screen::Deploy(player);
                 self.notice =
@@ -288,7 +285,7 @@ impl GameApp {
         }
     }
 
-    fn preview_smart_deployment(&mut self, player: Player) {
+    fn deploy_smart_candidate(&mut self, player: Player) {
         let Some(draft) = self.deployment_draft.as_ref() else {
             self.notice = "No deployment draft is active.".into();
             return;
@@ -315,11 +312,23 @@ impl GameApp {
             .deployment_candidate(player, &manual, self.smart_ordinal)
         {
             Ok(candidate) => {
-                self.smart_candidate = Some(candidate);
-                self.notice = format!(
-                    "Smart deployment preview {}. Review it, accept it, or ask for another.",
-                    self.smart_ordinal + 1
-                );
+                let Some(draft) = self.deployment_draft.as_mut() else {
+                    self.notice = "No deployment draft is active.".into();
+                    return;
+                };
+                match draft.apply_completion(candidate_deployment(&candidate)) {
+                    Ok(()) => {
+                        self.selected = None;
+                        self.sync_deployment_draft();
+                        self.notice = format!(
+                            "Smart deployment {} applied to the editable draft. You can adjust it, reroll, or finalize.",
+                            self.smart_ordinal + 1
+                        );
+                    }
+                    Err(error) => {
+                        self.notice = format!("Could not apply smart deployment: {error}");
+                    }
+                }
             }
             Err(error) => self.notice = format!("Could not generate deployment: {error}"),
         }
@@ -327,32 +336,7 @@ impl GameApp {
 
     fn reroll_smart_deployment(&mut self, player: Player) {
         self.smart_ordinal = self.smart_ordinal.wrapping_add(1);
-        self.preview_smart_deployment(player);
-    }
-
-    fn accept_smart_deployment(&mut self, player: Player) {
-        let Some(candidate) = self.smart_candidate.as_ref() else {
-            return;
-        };
-        let Some(draft) = self.deployment_draft.as_mut() else {
-            self.notice = "No deployment draft is active.".into();
-            return;
-        };
-        if draft.player() != player {
-            self.notice = "The active deployment belongs to the other player.".into();
-            return;
-        }
-        match draft.apply_completion(candidate_deployment(candidate)) {
-            Ok(()) => {
-                self.smart_candidate = None;
-                self.selected = None;
-                self.sync_deployment_draft();
-                self.notice =
-                    "Smart candidate accepted into the draft. Review or edit it, then finalize."
-                        .into();
-            }
-            Err(error) => self.notice = format!("Could not apply smart candidate: {error}"),
-        }
+        self.deploy_smart_candidate(player);
     }
 
     fn start_autoplay(&mut self) {
@@ -873,7 +857,6 @@ impl eframe::App for GameApp {
                             if ui.button("Play against Practice intelligence").clicked() {
                                 self.local_mode = LocalMode::Practice(human);
                                 self.setup.deployments = [Vec::with_capacity(21), Vec::with_capacity(21)];
-                                self.smart_candidate = None;
                                 self.begin_deployment(human);
                             }
                         });
@@ -905,21 +888,17 @@ impl eframe::App for GameApp {
                     }
                     Screen::Deploy(player) => {
                         ui.horizontal_top(|ui| {
-                            let displayed_army = self.smart_candidate.as_ref().map_or_else(
-                                || {
-                                    self.deployment_draft
-                                        .as_ref()
-                                        .map_or_else(Vec::new, |draft| draft.pieces().to_vec())
-                                },
-                                candidate_deployment,
-                            );
+                            let displayed_army = self
+                                .deployment_draft
+                                .as_ref()
+                                .map_or_else(Vec::new, |draft| draft.pieces().to_vec());
                             let cells: Vec<_> = displayed_army.iter().map(|item| (item.position, player, Some(item.piece))).collect();
                             let (clicked, dropped) = self.board(
                                 ui,
                                 &cells,
                                 self.selected,
                                 None,
-                                self.smart_candidate.is_none(),
+                                true,
                             );
                             if let Some((from, to)) = dropped {
                                 let result = self
@@ -936,9 +915,7 @@ impl eframe::App for GameApp {
                                     None => self.notice = "No deployment draft is active.".into(),
                                 }
                             } else if let Some(position) = clicked {
-                                if self.smart_candidate.is_some() {
-                                    self.notice = "Accept or reroll this preview before editing the manual setup.".into();
-                                } else if self
+                                if self
                                     .deployment_draft
                                     .as_ref()
                                     .is_some_and(|draft| draft.pieces().iter().any(|piece| piece.position == position))
@@ -992,8 +969,7 @@ impl eframe::App for GameApp {
                             ui.vertical(|ui| {
                                 ui.heading(format!("{player:?} deployment"));
                                 ui.label("Your ranks remain hidden from the next player.");
-                                if self.smart_candidate.is_none() {
-                                    let draft_complete = self
+                                let draft_complete = self
                                         .deployment_draft
                                         .as_ref()
                                         .is_some_and(DeploymentDraft::is_complete);
@@ -1061,19 +1037,8 @@ impl eframe::App for GameApp {
                                             .as_ref()
                                             .is_some_and(DeploymentDraft::can_automate)
                                         {
-                                            self.preview_smart_deployment(player);
+                                            self.deploy_smart_candidate(player);
                                         }
-                                    }
-                                    if ui
-                                        .add_enabled(
-                                            self.deployment_draft
-                                                .as_ref()
-                                                .is_some_and(DeploymentDraft::can_automate),
-                                            egui::Button::new("Preview smart deployment"),
-                                        )
-                                        .clicked()
-                                    {
-                                        self.preview_smart_deployment(player);
                                     }
                                     if self.selected.is_some()
                                         && ui.button("Remove selected piece…").clicked()
@@ -1081,7 +1046,10 @@ impl eframe::App for GameApp {
                                         self.pending_deployment_removal = self.selected;
                                     }
                                     if ui
-                                        .add_enabled(draft_complete, egui::Button::new("Finalize deployment"))
+                                        .add_enabled(
+                                            draft_complete,
+                                            egui::Button::new("Finalize / Confirm deployment"),
+                                        )
                                         .clicked()
                                     {
                                         self.finalize_deployment(player);
@@ -1099,40 +1067,43 @@ impl eframe::App for GameApp {
                                     {
                                         self.confirm_discard_deployment = true;
                                     }
-                                } else {
-                                    ui.strong(format!("Smart preview · candidate {}", self.smart_ordinal + 1));
-                                    if ui.button("Accept deployment").clicked() {
-                                        self.accept_smart_deployment(player);
-                                    }
-                                    ui.horizontal(|ui| {
-                                        if ui
-                                            .add_enabled(self.smart_ordinal > 0, egui::Button::new("Previous"))
-                                            .clicked()
-                                        {
-                                            self.smart_ordinal -= 1;
-                                            self.preview_smart_deployment(player);
-                                        }
-                                        if ui.button("Next").clicked() {
-                                            self.reroll_smart_deployment(player);
-                                        }
-                                    });
-                                    if ui.button("Discard preview and keep editing").clicked() {
-                                        self.smart_candidate = None;
-                                    }
-                                }
                                 ui.separator();
-                                if self.smart_candidate.is_none() {
-                                    if let Some(piece) = self
-                                        .deployment_draft
-                                        .as_ref()
-                                        .and_then(DeploymentDraft::next_piece)
+                                ui.label("Smart deployment");
+                                ui.label("Changing settings or choosing Previous/Next applies a Smart deployment to this draft.");
+                                let smart_enabled = self
+                                    .deployment_draft
+                                    .as_ref()
+                                    .is_some_and(DeploymentDraft::can_automate);
+                                ui.label(format!("Candidate {}", self.smart_ordinal + 1));
+                                ui.horizontal(|ui| {
+                                    if ui
+                                        .add_enabled(
+                                            smart_enabled && self.smart_ordinal > 0,
+                                            egui::Button::new("Previous"),
+                                        )
+                                        .clicked()
                                     {
-                                        ui.label("Next piece");
-                                        if let Some(texture) = self.textures.get(&(player, piece)) {
-                                            ui.image((texture.id(), Vec2::new(150.0, 100.0)));
-                                        }
-                                        ui.strong(format!("{piece:?}"));
+                                        self.smart_ordinal -= 1;
+                                        self.deploy_smart_candidate(player);
                                     }
+                                    if ui
+                                        .add_enabled(smart_enabled, egui::Button::new("Next"))
+                                        .clicked()
+                                    {
+                                        self.reroll_smart_deployment(player);
+                                    }
+                                });
+                                ui.separator();
+                                if let Some(piece) = self
+                                    .deployment_draft
+                                    .as_ref()
+                                    .and_then(DeploymentDraft::next_piece)
+                                {
+                                    ui.label("Next piece");
+                                    if let Some(texture) = self.textures.get(&(player, piece)) {
+                                        ui.image((texture.id(), Vec2::new(150.0, 100.0)));
+                                    }
+                                    ui.strong(format!("{piece:?}"));
                                 }
                                 ui.label(format!(
                                     "Placed: {}/21",
@@ -1334,7 +1305,6 @@ impl eframe::App for GameApp {
                                 *draft = DeploymentDraft::new(draft.player());
                             }
                             self.confirm_discard_deployment = false;
-                            self.smart_candidate = None;
                             self.selected = None;
                             self.sync_deployment_draft();
                             self.notice = "Deployment draft discarded.".into();
