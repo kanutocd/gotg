@@ -8,6 +8,7 @@ This file records released behavior and meaningful changes prepared for the next
 
 - Hidden opponent ranks could be inferred from piece IDs in hot-seat and local intelligence matches. Local IDs now derive from each piece's starting square. Server-hosted matches were not affected.
 - When a Flag was awaiting its final challenge, the opponent could win by moving their own Flag to the far back rank. The waiting Flag now wins if it survives that turn. Replaying a recorded match that ended this way now gives the corrected winner.
+- `GET /rooms` listed every room, including full and in-progress matches. It now lists only rooms with a free seat.
 
 ## `0.3.0`
 ### Added

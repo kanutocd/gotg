@@ -139,7 +139,12 @@ impl RoomManager {
 
     pub fn room_codes(&mut self) -> Vec<String> {
         self.remove_idle_rooms();
-        let mut codes: Vec<_> = self.rooms.keys().cloned().collect();
+        let mut codes: Vec<_> = self
+            .rooms
+            .iter()
+            .filter(|(_, room)| room.tokens[index(Player::Black)].is_none())
+            .map(|(code, _)| code.clone())
+            .collect();
         codes.sort();
         codes
     }
@@ -377,7 +382,9 @@ mod tests {
                 first_player: Player::Black,
             })
             .expect("create room");
+        assert_eq!(manager.room_codes(), vec![white.room_code.clone()]);
         let black = manager.join(&white.room_code).expect("join room");
+        assert!(manager.room_codes().is_empty());
         assert_eq!(white.player, Player::White);
         assert_eq!(black.player, Player::Black);
         assert_ne!(white.reconnect_token, black.reconnect_token);
@@ -389,7 +396,6 @@ mod tests {
                 .map(|e| e.to_string()),
             Some("room already has two players".into())
         );
-        assert_eq!(manager.room_codes(), vec![white.room_code.clone()]);
 
         let (sender1, _receiver1) = channel(64);
         let (_, generation1, _) = manager
