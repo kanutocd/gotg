@@ -73,6 +73,8 @@ adjacent, you also win immediately. If an enemy piece is adjacent, the
 opponent gets one turn to challenge the Flag. If the Flag survives that turn,
 its owner wins. The adjacent enemy is allowed to move away instead of
 challenging.
+Moving their own Flag to your back rank on that turn does not beat the waiting
+Flag.
 
 ## Draws
 

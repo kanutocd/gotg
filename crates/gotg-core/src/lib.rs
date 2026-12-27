@@ -1007,6 +1007,14 @@ impl BoardState {
                 }
             }
         }
+        // A pending Flag that survived this turn wins before the mover's own
+        // back-rank arrival is considered.
+        if let Some(owner) = grace {
+            if player == owner.opponent() {
+                self.state = GameState::Finished(GameOverReason::FlagReachedEnd { winner: owner });
+                return Ok((result, removed));
+            }
+        }
         let mut new_grace = grace;
         if flag_reached_goal && self.pieces.contains_key(&id) {
             let adjacent_enemy = self.pieces.values().any(|p| {
@@ -1019,15 +1027,8 @@ impl BoardState {
             }
             new_grace = Some(player);
         }
-        let next = player.opponent();
-        if let Some(owner) = grace {
-            if player == owner.opponent() {
-                self.state = GameState::Finished(GameOverReason::FlagReachedEnd { winner: owner });
-                return Ok((result, removed));
-            }
-        }
         self.state = GameState::InProgress {
-            turn: next,
+            turn: player.opponent(),
             pending_draw: None,
             flag_grace: new_grace,
         };
@@ -2290,6 +2291,42 @@ mod tests {
                 winner: Player::Black
             })
         );
+    }
+
+    #[test]
+    fn pending_flag_grace_wins_over_a_rival_flag_reaching_the_back_rank() {
+        // Black's Flag runs to an unguarded and then to a guarded square.
+        for white_guard in [(0, 8), (0, 1)] {
+            let mut board = partial_board(
+                &[
+                    (1, Player::White, Piece::Flag, 6, 0),
+                    (2, Player::Black, Piece::Private, 7, 1),
+                    (3, Player::Black, Piece::Flag, 1, 0),
+                    (
+                        4,
+                        Player::White,
+                        Piece::Private,
+                        white_guard.0,
+                        white_guard.1,
+                    ),
+                ],
+                Player::White,
+            );
+            assert_eq!(
+                board.move_piece(Player::White, position(6, 0), position(7, 0)),
+                Ok(None)
+            );
+            assert_eq!(
+                board.move_piece(Player::Black, position(1, 0), position(0, 0)),
+                Ok(None)
+            );
+            assert_eq!(
+                board.state(),
+                &GameState::Finished(GameOverReason::FlagReachedEnd {
+                    winner: Player::White
+                })
+            );
+        }
     }
 
     #[test]
