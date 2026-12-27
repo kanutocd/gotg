@@ -4,7 +4,7 @@
 
 MVP 3 builds on the MVP 2 engine with versioned saved formations, player-specific completed-match history delivery, and a browser-local match library with replay. MVP 2 added canonical game actions and resignation, accepted-action recording and replay, validated private archives, view-based legal-move guidance, and reproducible deployment randomization. The original implementation also includes core rules and setup validation, the versioned privacy-preserving protocol, hot-seat/network TUI, authoritative room server, shared client layer, and native desktop and browser reference clients. These milestone labels record implementation scope; they do not promise equal feature maturity across clients or imply product completeness.
 
-This document describes the current architecture of the Game of the Generals (Salpakan) project. It follows the twelve-section arc42 structure, adapted to the size and needs of this workspace. `gotg-desktop` integrates local human-versus-intelligence play and an agent autoplay demo; those flows use `gotg-intelligence` and local core validation. Autoplay displays both armies' ranks through a local-only frame, while each policy and all human/network views remain player-redacted.
+This document describes the current architecture of the Game of the Generals (Salpakan) project. It follows the twelve-section arc42 structure, adapted to the size and needs of this workspace. The TUI, desktop, and browser apps integrate local human-versus-intelligence play and an agent autoplay demo; those flows use `gotg-intelligence` and local core validation. Autoplay displays both armies' ranks through a local-only frame, while each policy and all human/network views remain player-redacted.
 
 This baseline describes implemented code. Future feature sketches and plans should be marked **Proposed** and kept distinct from statements about current behavior. Update the baseline label when the project adopts a new implementation milestone.
 
@@ -53,7 +53,7 @@ The main stakeholders are players, contributors maintaining the workspace, and R
 
 The engine and server own game truth. Frontends own presentation and input. In network mode, the shared protocol carries player commands and redacted events between clients and server. Browser HTTP and WebSocket operations are performed by JavaScript and passed to the Rust/Wasm controller as serialized messages.
 
-Out of scope for the current architecture are durable room storage, integrated AI match flows, clocks, and additional game variants.
+Out of scope for the current architecture are durable room storage, AI opponents in server-hosted matches, clocks, and additional game variants.
 
 ## 4. Solution Strategy
 
@@ -72,13 +72,13 @@ Out of scope for the current architecture are durable room storage, integrated A
 | Crate or component | Responsibility | Main dependencies |
 | --- | --- | --- |
 | `gotg-core` | Piece and board types, roster and deployment validation, combat, canonical action transitions including resignation, accepted-action recording and replay, validated private archives, view-based legal-move guidance, and player-view redaction. | Serde, `thiserror`; no I/O. |
-| `gotg-intelligence` | Seeded, finite-budget Practice policy that proposes reviewable deployment candidates and turn moves from player-safe inputs. It does not own rule validation or match state. | `gotg-core`, `rand`, `thiserror`. |
+| `gotg-intelligence` | Seeded, finite-budget policies at Practice, Standard, and Strong levels that propose reviewable deployment candidates and turn moves from player-safe inputs. It does not own rule validation or match state. | `gotg-core`, `rand`, `thiserror`. |
 | `gotg-protocol` | Version 3 JSON client/server messages, including resignation and redacted completed-match histories, and protocol errors; re-exports domain view types. | `gotg-core`, Serde, `serde_json`. |
 | `gotg-client` | Shared setup and session model, including editable validated deployment drafts, local and network resignation dispatch, validated retention of the assigned player's completed history, client configuration, native transport support, platform-random and RNG-injected deployment, and player-view interaction guidance. | `gotg-core`, `gotg-protocol`. |
 | `gotg-server` | Room creation/joining, reconnect credentials, WebSocket transport, authoritative command processing, and per-player event delivery, including a separate redacted history when a match ends. | `gotg-core`, `gotg-protocol`, Axum, Tokio. |
-| `gotg-tui` | Terminal rendering, keyboard/mouse controls, hot-seat handoff, and network client flow. | `gotg-client`, `gotg-core`, `gotg-protocol`, Ratatui, Crossterm. |
+| `gotg-tui` | Terminal rendering, keyboard/mouse controls, and hot-seat, network, human-versus-intelligence, and local agent autoplay flows. | `gotg-client`, `gotg-intelligence`, `gotg-core`, `gotg-protocol`, Ratatui, Crossterm. |
 | `gotg-desktop` | Native egui interface and piece-art rendering for hot-seat, network, human-versus-intelligence, and local agent autoplay flows. | `gotg-client`, `gotg-intelligence`, `gotg-core`, `gotg-protocol`, `gotg-assets`, eframe. |
-| `gotg-web` | `wasm-bindgen` API exposing a Rust web controller to JavaScript. | `gotg-client`, `gotg-protocol`, `wasm-bindgen`. |
+| `gotg-web` | `wasm-bindgen` API exposing a Rust web controller to JavaScript. | `gotg-client`, `gotg-intelligence`, `gotg-core`, `gotg-protocol`, `wasm-bindgen`. |
 | Browser host (`crates/gotg-web/web`) | HTML/CSS/JavaScript UI, browser HTTP/WebSocket I/O, and static piece artwork. | Generated `gotg-web` Wasm bindings and browser APIs. |
 | `gotg-assets` | Shared SVG piece artwork and favicon for Rust clients. | No runtime dependencies. |
 
@@ -119,15 +119,15 @@ The core API exposes `BoardState::pieces()` as arbiter-side data. Its callers mu
 4. A `ClientCommand` is translated to a core `GameAction` and applied through `BoardState::apply_action`; the session creates a view for the next active player. Resignation ends the match immediately without revealing the opponent's ranks.
 5. The frontend masks the board during handoff, then renders only the next player's view.
 
-### Desktop deployment draft
+### Deployment draft
 
-`gotg-client::DeploymentDraft` provides UI-neutral placement, movement, removal, remaining-piece random fill, smart-candidate completion validation, and finalization operations. `gotg-desktop` uses it for hot-seat, network, and practice setup. The active draft remains local and editable after random or smart completion. Smart acceptance updates the draft; explicit finalization validates it and then hands off to the next hot-seat player, sends the network deployment command, or starts practice. The web and TUI clients have not yet adopted this draft lifecycle.
+`gotg-client::DeploymentDraft` provides UI-neutral placement, movement, removal, remaining-piece random fill, smart-candidate completion validation, and finalization operations. The TUI, desktop, and browser apps use it for hot-seat, network, and practice setup. The draft remains local and editable after random or smart completion, and explicit finalization validates it before handing off to the next hot-seat player, sending the network deployment command, or starting practice. Smart completion differs by client: desktop shows a `DeploymentCandidate` that the player accepts into the draft, while the TUI and browser apply it to the draft directly. Rerolls preserve manually placed pieces.
 
-### Desktop human-versus-intelligence and autoplay
+### Human-versus-intelligence and autoplay
 
-`gotg-desktop` can build a local `PracticeMatch` with complete deployments validated by `GameRecorder`. A human receives their side's `PlayerView`; the agent receives only its side's view and public observations. Each side's action goes through the recorder. In setup, the desktop client displays a `DeploymentCandidate` for review; accepting it updates the editable deployment draft, and the separate Finalize deployment action starts the match. Rerolls preserve the placements already in the draft.
+The TUI, desktop, and browser apps can build a local `PracticeMatch` with complete deployments validated by `GameRecorder`. A human receives their side's `PlayerView`; the agent receives only its side's view and public observations. Each side's action goes through the recorder.
 
-The autoplay flow uses `AutoplayMatch` with two independently seeded policies. Each policy receives only its side's `PlayerView` and public observations. `frame()` returns a rank-free `SpectatorFrame`; the local desktop renderer calls `demo_display_frame()` for a `DemoDisplayFrame` that includes both armies' ranks and piece positions. That display frame is local-only and must not enter protocol messages or policy inputs. The desktop UI owns play/pause/step timing and stops playback at 500 steps with a presentation-limit message, not a game result.
+The autoplay flow uses `AutoplayMatch` with two independently seeded policies. Each policy receives only its side's `PlayerView` and public observations. `frame()` returns a rank-free `SpectatorFrame`; the local renderers call `demo_display_frame()` for a `DemoDisplayFrame` that includes both armies' ranks and piece positions. That display frame is local-only and must not enter protocol messages or policy inputs. Each client owns its play/pause/step timing and stops playback at 500 steps with a presentation-limit message, not a game result.
 
 ### Server-hosted match
 
