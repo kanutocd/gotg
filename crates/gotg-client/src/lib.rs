@@ -16,6 +16,8 @@
 //! # Ok::<(), gotg_client::DeploymentError>(())
 //! ```
 
+pub mod local_play;
+
 use gotg_core::{
     validate_deployment, BoardState, ChallengeResult, GameAction, GameError, GameState, Piece,
     PieceId, PlacedPiece, Player, PlayerView, Position, PublicGameHistory, ViewGameState,

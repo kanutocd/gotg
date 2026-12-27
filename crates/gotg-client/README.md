@@ -38,3 +38,8 @@ WebSocket transport. `ClientConfig::from_env_and_args` reads the common startup
 settings on non-wasm targets.
 
 See the generated [API documentation](https://docs.rs/gotg-client).
+
+## Local intelligence play
+
+The `local_play` module starts human-versus-intelligence matches, applies Smart
+deployment to a draft, and runs the two-agent demo with its step limit.

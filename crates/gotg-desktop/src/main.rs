@@ -1,14 +1,14 @@
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
 use gotg_assets::piece_svg;
+use gotg_client::local_play::{
+    self, AutoplaySession, CandidateBudget, DemoDisplayFrame, IntelligenceLevel, MatchError,
+    PracticeMatch, SmartDeploymentError, AUTOPLAY_STEP_LIMIT,
+};
 use gotg_client::{
     is_legal_move_destination, ClientConfig, ClientSession, ClientStartupMode, ClientStatus,
     DeploymentDraft, HotSeatSetup, NetworkConnection,
 };
-use gotg_core::{GameAction, PlacedPiece};
-use gotg_intelligence::{
-    AutoplayMatch, CandidateBudget, DemoDisplayFrame, DeploymentCandidate, IntelligenceLevel,
-    ManualPlacement, PracticeMatch, PracticePolicy,
-};
+use gotg_core::GameAction;
 use gotg_protocol::{
     ChallengeResult, ClientCommand, MaskedPiece, Piece, Player, Position, ServerEvent,
     ViewGameState, ROSTER,
@@ -82,10 +82,9 @@ struct GameApp {
     smart_budget: usize,
     intelligence_level: IntelligenceLevel,
     local_practice: Option<PracticeMatch>,
-    autoplay: Option<AutoplayMatch>,
+    autoplay: Option<AutoplaySession>,
     autoplay_running: bool,
     autoplay_last_step: Option<Instant>,
-    autoplay_steps: usize,
     autoplay_notice: String,
 }
 
@@ -136,7 +135,6 @@ impl GameApp {
             autoplay: None,
             autoplay_running: false,
             autoplay_last_step: None,
-            autoplay_steps: 0,
             autoplay_notice: String::new(),
         }
     }
@@ -246,52 +244,35 @@ impl GameApp {
     }
 
     fn start_practice_match(&mut self, human: Player) {
-        let agent = human.opponent();
-        let candidate =
-            PracticePolicy::with_level(0xA17E, CandidateBudget::default(), self.intelligence_level)
-                .deployment_candidate(agent, &[], 0);
-        match candidate {
-            Ok(candidate) => {
-                let white = if human == Player::White {
-                    deployment_with_ids(human, &self.setup.deployments[0])
-                } else {
-                    deployment_with_ids(Player::White, &candidate_deployment(&candidate))
-                };
-                let black = if human == Player::Black {
-                    deployment_with_ids(human, &self.setup.deployments[1])
-                } else {
-                    deployment_with_ids(Player::Black, &candidate_deployment(&candidate))
-                };
-                match PracticeMatch::new_with_level(
-                    white,
-                    black,
-                    self.setup.first_player,
-                    human,
-                    0xA17E,
-                    CandidateBudget::default(),
-                    self.intelligence_level,
-                ) {
-                    Ok(mut game) => {
-                        let initial_agent_error = game.agent_turn().err();
-                        self.deployment_draft = None;
-                        self.selected = None;
-                        self.drag_from = None;
-                        self.local_practice = Some(game);
-                        self.screen = Screen::Playing;
-                        self.notice = initial_agent_error.map_or_else(
-                            || "Local practice match started.".into(),
-                            |error| format!("Practice agent stopped: {error}"),
-                        );
-                    }
-                    Err(error) => self.notice = format!("Could not start practice match: {error}"),
-                }
+        let side = usize::from(human == Player::Black);
+        match local_play::start_practice(
+            human,
+            &self.setup.deployments[side],
+            self.setup.first_player,
+            self.intelligence_level,
+            CandidateBudget::default(),
+        ) {
+            Ok(mut game) => {
+                let initial_agent_error = game.agent_turn().err();
+                self.deployment_draft = None;
+                self.selected = None;
+                self.drag_from = None;
+                self.local_practice = Some(game);
+                self.screen = Screen::Playing;
+                self.notice = initial_agent_error.map_or_else(
+                    || "Local practice match started.".into(),
+                    |error| format!("Practice agent stopped: {error}"),
+                );
             }
-            Err(error) => self.notice = format!("Agent deployment failed: {error}"),
+            Err(local_play::LocalMatchError::Deployment { error, .. }) => {
+                self.notice = format!("Agent deployment failed: {error}")
+            }
+            Err(error) => self.notice = format!("Could not start practice match: {error}"),
         }
     }
 
     fn deploy_smart_candidate(&mut self, player: Player) {
-        let Some(draft) = self.deployment_draft.as_ref() else {
+        let Some(draft) = self.deployment_draft.as_mut() else {
             self.notice = "No deployment draft is active.".into();
             return;
         };
@@ -299,43 +280,30 @@ impl GameApp {
             self.notice = "The active deployment belongs to the other player.".into();
             return;
         }
-        let manual: Vec<_> = draft
-            .pieces()
-            .iter()
-            .filter(|piece| !draft.is_automated(piece.position))
-            .map(|piece| ManualPlacement {
-                piece: piece.piece,
-                position: piece.position,
-            })
-            .collect();
         let Some(budget) = CandidateBudget::new(self.smart_budget) else {
             self.notice = "Choose a valid smartness budget.".into();
             return;
         };
-        let seed = 0x51A1;
-        match PracticePolicy::with_level(seed, budget, self.intelligence_level)
-            .deployment_candidate(player, &manual, self.smart_ordinal)
-        {
-            Ok(candidate) => {
-                let Some(draft) = self.deployment_draft.as_mut() else {
-                    self.notice = "No deployment draft is active.".into();
-                    return;
-                };
-                match draft.apply_completion(candidate_deployment(&candidate)) {
-                    Ok(()) => {
-                        self.selected = None;
-                        self.sync_deployment_draft();
-                        self.notice = format!(
-                            "Smart deployment {} applied to the editable draft. You can adjust it, reroll, or finalize.",
-                            self.smart_ordinal + 1
-                        );
-                    }
-                    Err(error) => {
-                        self.notice = format!("Could not apply smart deployment: {error}");
-                    }
-                }
+        match local_play::apply_smart_completion(
+            draft,
+            self.intelligence_level,
+            budget,
+            self.smart_ordinal,
+        ) {
+            Ok(_) => {
+                self.selected = None;
+                self.sync_deployment_draft();
+                self.notice = format!(
+                    "Smart deployment {} applied to the editable draft. You can adjust it, reroll, or finalize.",
+                    self.smart_ordinal + 1
+                );
             }
-            Err(error) => self.notice = format!("Could not generate deployment: {error}"),
+            Err(SmartDeploymentError::Generate(error)) => {
+                self.notice = format!("Could not generate deployment: {error}")
+            }
+            Err(SmartDeploymentError::Apply(error)) => {
+                self.notice = format!("Could not apply smart deployment: {error}")
+            }
         }
     }
 
@@ -345,55 +313,44 @@ impl GameApp {
     }
 
     fn start_autoplay(&mut self) {
-        let white_candidate =
-            PracticePolicy::with_level(101, CandidateBudget::default(), self.intelligence_level)
-                .deployment_candidate(Player::White, &[], 0);
-        let black_candidate =
-            PracticePolicy::with_level(202, CandidateBudget::default(), self.intelligence_level)
-                .deployment_candidate(Player::Black, &[], 0);
-        let (Ok(white), Ok(black)) = (white_candidate, black_candidate) else {
-            self.notice = "Could not generate demo formations.".into();
-            return;
-        };
-        let game = AutoplayMatch::new_with_levels(
-            deployment_with_ids(Player::White, &candidate_deployment(&white)),
-            deployment_with_ids(Player::Black, &candidate_deployment(&black)),
+        match AutoplaySession::start(
             self.setup.first_player,
-            101,
-            202,
+            [101, 202],
+            [self.intelligence_level; 2],
             CandidateBudget::default(),
-            [self.intelligence_level, self.intelligence_level],
-        );
-        match game {
+        ) {
             Ok(game) => {
                 self.autoplay = Some(game);
                 self.autoplay_running = false;
-                self.autoplay_steps = 0;
                 self.local_mode = LocalMode::Demo;
                 self.screen = Screen::Playing;
                 self.notice = "Agent demo ready. Step once or start autoplay.".into();
+            }
+            Err(local_play::LocalMatchError::Deployment { .. }) => {
+                self.notice = "Could not generate demo formations.".into()
             }
             Err(error) => self.notice = format!("Could not start demo: {error}"),
         }
     }
 
     fn autoplay_step(&mut self) {
-        if self.autoplay_steps >= 500 {
-            self.autoplay_running = false;
-            self.autoplay_notice =
-                "Demo paused at the 500-step presentation limit; this is not a game result.".into();
+        let Some(game) = self.autoplay.as_mut() else {
             return;
-        }
-        let result = self.autoplay.as_mut().map(AutoplayMatch::step);
-        match result {
+        };
+        match game.step() {
+            None => {
+                self.autoplay_running = false;
+                self.autoplay_notice = format!(
+                    "Demo paused at the {AUTOPLAY_STEP_LIMIT}-step presentation limit; this is not a game result."
+                );
+            }
             Some(Ok(step)) => {
-                self.autoplay_steps += 1;
-                self.autoplay_notice = format!("Step {}: {:#?}", self.autoplay_steps, step.actor);
+                self.autoplay_notice = format!("Step {}: {:#?}", game.steps(), step.actor);
                 if matches!(step.frame.state, ViewGameState::Finished(_)) {
                     self.autoplay_running = false;
                 }
             }
-            Some(Err(gotg_intelligence::MatchError::Finished)) => {
+            Some(Err(MatchError::Finished)) => {
                 self.autoplay_running = false;
                 self.autoplay_notice = "Demo finished.".into();
             }
@@ -401,7 +358,6 @@ impl GameApp {
                 self.autoplay_running = false;
                 self.autoplay_notice = format!("Demo stopped: {error}");
             }
-            None => {}
         }
     }
 
@@ -1158,7 +1114,7 @@ impl eframe::App for GameApp {
                             if let Some(frame) = self
                                 .autoplay
                                 .as_ref()
-                                .map(AutoplayMatch::demo_display_frame)
+                                .map(AutoplaySession::demo_display_frame)
                             {
                                 draw_autoplay_frame(self, ui, frame);
                             }
@@ -1328,17 +1284,6 @@ impl eframe::App for GameApp {
     }
 }
 
-fn candidate_deployment(candidate: &DeploymentCandidate) -> Vec<gotg_protocol::DeploymentPiece> {
-    candidate
-        .placements
-        .iter()
-        .map(|placement| gotg_protocol::DeploymentPiece {
-            piece: placement.piece,
-            position: placement.position,
-        })
-        .collect()
-}
-
 fn is_legal_deployment_destination(
     pieces: &[(Position, Player, Option<Piece>)],
     from: Position,
@@ -1352,21 +1297,6 @@ fn is_legal_deployment_destination(
         Player::Black => to.row >= 5,
     };
     in_home && pieces.iter().all(|(position, _, _)| *position != to)
-}
-
-fn deployment_with_ids(
-    player: Player,
-    deployment: &[gotg_protocol::DeploymentPiece],
-) -> Vec<PlacedPiece> {
-    deployment
-        .iter()
-        .map(|piece| PlacedPiece {
-            id: gotg_client::local_piece_id(piece.position),
-            owner: player,
-            piece: piece.piece,
-            position: piece.position,
-        })
-        .collect()
 }
 
 /// Time left before autoplay may take its next step; zero means step now.
@@ -1421,7 +1351,8 @@ fn draw_autoplay_frame(app: &mut GameApp, ui: &mut egui::Ui, frame: DemoDisplayF
                     app.autoplay_running = false;
                 }
             }
-            ui.label(format!("Steps: {} / 500", app.autoplay_steps));
+            let steps = app.autoplay.as_ref().map_or(0, AutoplaySession::steps);
+            ui.label(format!("Steps: {steps} / {AUTOPLAY_STEP_LIMIT}"));
             ui.label(&app.autoplay_notice);
         });
     });

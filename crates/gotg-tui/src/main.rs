@@ -6,15 +6,15 @@ use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
+use gotg_client::local_play::{
+    self, AutoplaySession, CandidateBudget, IntelligenceLevel, LocalMatchError, PracticeMatch,
+    SmartDeploymentError, AUTOPLAY_STEP_LIMIT,
+};
 use gotg_client::{
     is_legal_move_destination, ClientConfig, ClientSession, ClientStartupMode, ClientStatus,
     DeploymentDraft, DeploymentDraftError, HotSeatSetup,
 };
-use gotg_core::{GameAction, PlacedPiece, ROSTER};
-use gotg_intelligence::{
-    AutoplayMatch, CandidateBudget, DeploymentCandidate, IntelligenceLevel, ManualPlacement,
-    PracticeMatch, PracticePolicy,
-};
+use gotg_core::{GameAction, ROSTER};
 use gotg_protocol::{
     ChallengeResult, ClientCommand, DeploymentPiece, MaskedPiece, Piece, Player, PlayerView,
     Position, ServerEvent, ViewGameState, PROTOCOL_VERSION,
@@ -58,7 +58,7 @@ struct App {
     config: ClientConfig,
     practice_settings: Option<PracticeSettings>,
     practice: Option<PracticeMatch>,
-    autoplay: Option<AutoplayMatch>,
+    autoplay: Option<AutoplaySession>,
     human_side: Player,
     intelligence_level: IntelligenceLevel,
     white_level: IntelligenceLevel,
@@ -66,7 +66,6 @@ struct App {
     candidate_budget: usize,
     smart_ordinal: u64,
     autoplay_running: bool,
-    autoplay_steps: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -119,7 +118,6 @@ impl App {
             candidate_budget: 32,
             smart_ordinal: 0,
             autoplay_running: false,
-            autoplay_steps: 0,
         }
     }
 
@@ -413,32 +411,11 @@ impl App {
             self.notice = "Choose a valid finite decision budget.".into();
             return;
         };
-        let white = match PracticePolicy::with_level(0xD3A0, budget, self.white_level)
-            .deployment_candidate(Player::White, &[], 0)
-        {
-            Ok(candidate) => candidate,
-            Err(error) => {
-                self.notice = format!("Could not generate White's deployment: {error}");
-                return;
-            }
-        };
-        let black = match PracticePolicy::with_level(0xD3A1, budget, self.black_level)
-            .deployment_candidate(Player::Black, &[], 0)
-        {
-            Ok(candidate) => candidate,
-            Err(error) => {
-                self.notice = format!("Could not generate Black's deployment: {error}");
-                return;
-            }
-        };
-        match AutoplayMatch::new_with_levels(
-            placed_pieces(Player::White, candidate_deployment(&white)),
-            placed_pieces(Player::Black, candidate_deployment(&black)),
+        match AutoplaySession::start(
             self.setup.first_player,
-            0xD3A0,
-            0xD3A1,
-            budget,
+            [0xD3A0, 0xD3A1],
             [self.white_level, self.black_level],
+            budget,
         ) {
             Ok(autoplay) => {
                 self.practice_settings = None;
@@ -447,9 +424,11 @@ impl App {
                 self.network = None;
                 self.autoplay = Some(autoplay);
                 self.autoplay_running = false;
-                self.autoplay_steps = 0;
                 self.screen = Screen::Demo;
                 self.notice = "Local two-agent demo ready. p play · s step · x stop.".into();
+            }
+            Err(LocalMatchError::Deployment { player, error }) => {
+                self.notice = format!("Could not generate {player:?}'s deployment: {error}")
             }
             Err(error) => self.notice = format!("Could not start local demo: {error}"),
         }
@@ -464,7 +443,11 @@ impl App {
                         ViewGameState::Finished(_)
                     )
                 });
-                if !finished && self.autoplay_steps < 500 {
+                let capped = self
+                    .autoplay
+                    .as_ref()
+                    .is_some_and(AutoplaySession::at_step_limit);
+                if !finished && !capped {
                     self.autoplay_running = !self.autoplay_running;
                     self.notice = if self.autoplay_running {
                         "Demo playing. p pause · x stop.".into()
@@ -485,33 +468,29 @@ impl App {
     }
 
     fn autoplay_step(&mut self) {
-        const STEP_LIMIT: usize = 500;
-        if self.autoplay_steps >= STEP_LIMIT {
-            self.autoplay_running = false;
-            self.notice = format!(
-                "Demo stopped at {STEP_LIMIT} steps. Presentation limit; the game is not finished."
-            );
-            return;
-        }
         let Some(autoplay) = self.autoplay.as_mut() else {
             return;
         };
+        let limit_notice = format!(
+            "Demo stopped at {AUTOPLAY_STEP_LIMIT} steps. Presentation limit; the game is not finished."
+        );
         match autoplay.step() {
-            Ok(step) => {
-                self.autoplay_steps += 1;
+            None => {
+                self.autoplay_running = false;
+                self.notice = limit_notice;
+            }
+            Some(Ok(step)) => {
                 if let ViewGameState::Finished(reason) = step.frame.state {
                     self.autoplay_running = false;
                     self.notice = format!("Demo game over: {reason:?}");
-                } else if self.autoplay_steps == STEP_LIMIT {
+                } else if autoplay.at_step_limit() {
                     self.autoplay_running = false;
-                    self.notice = format!(
-                        "Demo stopped at {STEP_LIMIT} steps. Presentation limit; the game is not finished."
-                    );
+                    self.notice = limit_notice;
                 } else {
-                    self.notice = format!("Step {}: {:?} moved.", self.autoplay_steps, step.actor);
+                    self.notice = format!("Step {}: {:?} moved.", autoplay.steps(), step.actor);
                 }
             }
-            Err(error) => {
+            Some(Err(error)) => {
                 self.autoplay_running = false;
                 self.notice = format!("Demo stopped: {error}");
             }
@@ -635,44 +614,29 @@ impl App {
             self.notice = "Choose a valid finite decision budget.".into();
             return;
         };
-        let draft = &self.deployment_drafts[player_index(player)];
+        let level = self
+            .practice_settings
+            .map_or(self.intelligence_level, |settings| settings.level);
+        let draft = &mut self.deployment_drafts[player_index(player)];
         if reroll && !draft.can_automate() {
             self.notice = "No automated or unplaced pieces are available to reroll.".into();
             return;
         }
-        let manual: Vec<_> = draft
-            .pieces()
-            .iter()
-            .filter(|placement| !draft.is_automated(placement.position))
-            .map(|placement| ManualPlacement {
-                piece: placement.piece,
-                position: placement.position,
-            })
-            .collect();
-        let level = self
-            .practice_settings
-            .map_or(self.intelligence_level, |settings| settings.level);
-        let candidate = match PracticePolicy::with_level(0x51A1, budget, level)
-            .deployment_candidate(player, &manual, self.smart_ordinal)
-        {
-            Ok(candidate) => candidate,
-            Err(error) => {
-                self.notice = format!("Could not generate Smart completion: {error}");
-                return;
-            }
-        };
-        match self.deployment_drafts[player_index(player)]
-            .apply_completion(candidate_deployment(&candidate))
-        {
-            Ok(()) => {
+        match local_play::apply_smart_completion(draft, level, budget, self.smart_ordinal) {
+            Ok(ordinal) => {
                 self.smart_ordinal = self.smart_ordinal.wrapping_add(1);
                 self.notice = format!(
                     "Smart completion {} applied: {}/21 placed. Press f to finalize.",
-                    candidate.ordinal + 1,
+                    ordinal + 1,
                     self.deployment_drafts[player_index(player)].pieces().len()
                 );
             }
-            Err(error) => self.notice = format!("Could not apply Smart completion: {error}"),
+            Err(SmartDeploymentError::Generate(error)) => {
+                self.notice = format!("Could not generate Smart completion: {error}")
+            }
+            Err(SmartDeploymentError::Apply(error)) => {
+                self.notice = format!("Could not apply Smart completion: {error}")
+            }
         }
     }
 
@@ -717,31 +681,12 @@ impl App {
         let Some(settings) = self.practice_settings else {
             return;
         };
-        let agent = settings.human.opponent();
-        let candidate = match PracticePolicy::with_level(0xA17E, settings.budget, settings.level)
-            .deployment_candidate(agent, &[], 0)
-        {
-            Ok(candidate) => candidate,
-            Err(error) => {
-                self.notice = format!("Could not generate intelligence deployment: {error}");
-                return;
-            }
-        };
-        let agent_deployment = candidate_deployment(&candidate);
-        let human_deployment = self.setup.deployments[player_index(player)].clone();
-        let (white, black) = if player == Player::White {
-            (human_deployment, agent_deployment)
-        } else {
-            (agent_deployment, human_deployment)
-        };
-        match PracticeMatch::new_with_level(
-            placed_pieces(Player::White, white),
-            placed_pieces(Player::Black, black),
-            self.setup.first_player,
+        match local_play::start_practice(
             settings.human,
-            0xA17E,
-            settings.budget,
+            &self.setup.deployments[player_index(player)],
+            self.setup.first_player,
             settings.level,
+            settings.budget,
         ) {
             Ok(practice) => {
                 self.practice = Some(practice);
@@ -752,6 +697,9 @@ impl App {
                     settings.budget.limit()
                 );
                 self.advance_practice_agent();
+            }
+            Err(LocalMatchError::Deployment { error, .. }) => {
+                self.notice = format!("Could not generate intelligence deployment: {error}")
             }
             Err(error) => self.notice = format!("Could not start intelligence practice: {error}"),
         }
@@ -1269,7 +1217,7 @@ fn draw_demo(frame: &mut Frame<'_>, app: &App, area: ratatui::layout::Rect) {
         level_name(app.white_level),
         level_name(app.black_level),
         app.candidate_budget,
-        app.autoplay_steps,
+        app.autoplay.as_ref().map_or(0, AutoplaySession::steps),
         app.notice
     );
     frame.render_widget(
@@ -1576,29 +1524,6 @@ fn cycle_budget(budget: usize) -> usize {
     }
 }
 
-fn candidate_deployment(candidate: &DeploymentCandidate) -> Vec<DeploymentPiece> {
-    candidate
-        .placements
-        .iter()
-        .map(|placement| DeploymentPiece {
-            piece: placement.piece,
-            position: placement.position,
-        })
-        .collect()
-}
-
-fn placed_pieces(player: Player, deployment: Vec<DeploymentPiece>) -> Vec<PlacedPiece> {
-    deployment
-        .into_iter()
-        .map(|piece| PlacedPiece {
-            id: gotg_client::local_piece_id(piece.position),
-            owner: player,
-            piece: piece.piece,
-            position: piece.position,
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1851,7 +1776,7 @@ mod tests {
 
         first.handle(KeyCode::Char('s'));
         second.handle(KeyCode::Char('s'));
-        assert_eq!(first.autoplay_steps, 1);
+        assert_eq!(first.autoplay.as_ref().map(AutoplaySession::steps), Some(1));
         assert_eq!(
             first
                 .autoplay
@@ -1865,7 +1790,7 @@ mod tests {
                 .demo_display_frame()
         );
 
-        first.autoplay_steps = 500;
+        first.autoplay = first.autoplay.take().map(|demo| demo.with_step_limit(1));
         first.handle(KeyCode::Char('s'));
         let capped = first
             .autoplay

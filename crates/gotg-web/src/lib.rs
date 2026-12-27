@@ -15,19 +15,18 @@
 //! call `start_network`, send non-empty strings from `take_outgoing`, and
 //! deliver server events with `receive_server`. The server remains authoritative.
 
+use gotg_client::local_play::{
+    self, AutoplaySession, CandidateBudget, IntelligenceLevel, LocalMatchError, PracticeMatch,
+    SmartDeploymentError, AUTOPLAY_STEP_LIMIT,
+};
 use gotg_client::{
     is_legal_move_destination, ClientSession, ClientStatus, DeploymentDraft, DeploymentDraftError,
     HotSeatSetup, SavedFormation,
 };
-use gotg_core::{GameAction, PlacedPiece};
-use gotg_intelligence::{
-    AutoplayMatch, CandidateBudget, CandidatePlacement, IntelligenceLevel, ManualPlacement,
-    PracticeMatch, PracticePolicy,
-};
+use gotg_core::GameAction;
 use gotg_protocol::{
-    ChallengeResult, ClientCommand, CreateRoomRequest, DeploymentPiece, MaskedPiece, Player,
-    Position, PublicGameHistory, ViewGameState, PROTOCOL_VERSION, PUBLIC_GAME_HISTORY_VERSION,
-    ROSTER,
+    ChallengeResult, ClientCommand, CreateRoomRequest, MaskedPiece, Player, Position,
+    PublicGameHistory, ViewGameState, PROTOCOL_VERSION, PUBLIC_GAME_HISTORY_VERSION, ROSTER,
 };
 use wasm_bindgen::prelude::*;
 
@@ -41,8 +40,6 @@ enum Screen {
     Finished,
     Waiting,
 }
-
-const DEMO_STEP_LIMIT: usize = 500;
 
 #[wasm_bindgen]
 /// JavaScript-facing controller for local and server-hosted games.
@@ -62,10 +59,9 @@ pub struct WebGame {
     deployment_draft: Option<DeploymentDraft>,
     smart_level: IntelligenceLevel,
     smart_budget: CandidateBudget,
-    autoplay: Option<AutoplayMatch>,
+    autoplay: Option<AutoplaySession>,
     autoplay_levels: Option<[IntelligenceLevel; 2]>,
     autoplay_budget: Option<CandidateBudget>,
-    autoplay_steps: usize,
     autoplay_step_limit_reached: bool,
     smart_ordinal: u64,
 }
@@ -98,7 +94,6 @@ impl WebGame {
             autoplay: None,
             autoplay_levels: None,
             autoplay_budget: None,
-            autoplay_steps: 0,
             autoplay_step_limit_reached: false,
             smart_ordinal: 0,
         }
@@ -231,33 +226,11 @@ impl WebGame {
             self.notice = "Choose valid intelligence levels and a finite decision budget.".into();
             return;
         };
-        let white = match PracticePolicy::with_level(0xD3A0, budget, white_level)
-            .deployment_candidate(Player::White, &[], 0)
-        {
-            Ok(candidate) => candidate,
-            Err(error) => {
-                self.notice = format!("Could not generate White's demo formation: {error}");
-                return;
-            }
-        };
-        let black = match PracticePolicy::with_level(0xD3A1, budget, black_level)
-            .deployment_candidate(Player::Black, &[], 0)
-        {
-            Ok(candidate) => candidate,
-            Err(error) => {
-                self.notice = format!("Could not generate Black's demo formation: {error}");
-                return;
-            }
-        };
-        let first = parse_player(first_player);
-        match AutoplayMatch::new_with_levels(
-            placed_pieces(Player::White, candidate_deployment(white.placements)),
-            placed_pieces(Player::Black, candidate_deployment(black.placements)),
-            first,
-            0xD3A0,
-            0xD3A1,
-            budget,
+        match AutoplaySession::start(
+            parse_player(first_player),
+            [0xD3A0, 0xD3A1],
             [white_level, black_level],
+            budget,
         ) {
             Ok(autoplay) => {
                 self.setup.deployments = [Vec::with_capacity(21), Vec::with_capacity(21)];
@@ -272,10 +245,12 @@ impl WebGame {
                 self.autoplay = Some(autoplay);
                 self.autoplay_levels = Some([white_level, black_level]);
                 self.autoplay_budget = Some(budget);
-                self.autoplay_steps = 0;
                 self.autoplay_step_limit_reached = false;
                 self.screen = Screen::Demo;
                 self.notice = "Two-agent demo ready. Step once or start autoplay.".into();
+            }
+            Err(LocalMatchError::Deployment { player, error }) => {
+                self.notice = format!("Could not generate {player:?}'s demo formation: {error}")
             }
             Err(error) => self.notice = format!("Could not start two-agent demo: {error}"),
         }
@@ -287,30 +262,25 @@ impl WebGame {
             self.notice = "The two-agent demo is not active.".into();
             return;
         }
-        if self.autoplay_steps >= DEMO_STEP_LIMIT {
-            self.autoplay_step_limit_reached = true;
-            self.notice = format!(
-                "Demo paused at {DEMO_STEP_LIMIT} steps. This presentation limit is not a game result."
-            );
-            return;
-        }
         let Some(autoplay) = self.autoplay.as_mut() else {
             self.notice = "The two-agent demo is not active.".into();
             return;
         };
         match autoplay.step() {
-            Ok(_) => {
-                self.autoplay_steps += 1;
-                if matches!(
-                    autoplay.demo_display_frame().state,
-                    ViewGameState::Finished(_)
-                ) {
+            None => {
+                self.autoplay_step_limit_reached = true;
+                self.notice = format!(
+                    "Demo paused at {AUTOPLAY_STEP_LIMIT} steps. This presentation limit is not a game result."
+                );
+            }
+            Some(Ok(step)) => {
+                if matches!(step.frame.state, ViewGameState::Finished(_)) {
                     self.notice = "Demo finished.".into();
                 } else {
-                    self.notice = format!("Demo step {} complete.", self.autoplay_steps);
+                    self.notice = format!("Demo step {} complete.", autoplay.steps());
                 }
             }
-            Err(error) => self.notice = format!("Demo stopped: {error}"),
+            Some(Err(error)) => self.notice = format!("Demo stopped: {error}"),
         }
     }
 
@@ -483,37 +453,29 @@ impl WebGame {
             self.notice = "There are no unplaced or automation-generated pieces to deploy.".into();
             return;
         }
-        let manual: Vec<_> = draft
-            .pieces()
-            .iter()
-            .filter(|piece| !draft.is_automated(piece.position))
-            .map(|placement| ManualPlacement {
-                piece: placement.piece,
-                position: placement.position,
-            })
-            .collect();
-        let candidate = PracticePolicy::with_level(0x51A1, self.smart_budget, self.smart_level)
-            .deployment_candidate(player, &manual, self.smart_ordinal);
-        match candidate {
-            Ok(candidate) => {
-                let result = self.deployment_draft.as_mut().map(|draft| {
-                    draft.apply_completion(candidate_deployment(candidate.placements))
-                });
-                match result {
-                    Some(Ok(())) => {
-                        self.sync_deployment_draft(player);
-                        self.notice = format!(
-                            "Smart deployment {} applied to the editable draft.",
-                            self.smart_ordinal + 1
-                        );
-                    }
-                    Some(Err(error)) => {
-                        self.notice = format!("Could not apply Smart deployment: {error}");
-                    }
-                    None => self.notice = "No deployment draft is active.".into(),
-                }
+        let Some(draft) = self.deployment_draft.as_mut() else {
+            self.notice = "No deployment draft is active.".into();
+            return;
+        };
+        match local_play::apply_smart_completion(
+            draft,
+            self.smart_level,
+            self.smart_budget,
+            self.smart_ordinal,
+        ) {
+            Ok(_) => {
+                self.sync_deployment_draft(player);
+                self.notice = format!(
+                    "Smart deployment {} applied to the editable draft.",
+                    self.smart_ordinal + 1
+                );
             }
-            Err(error) => self.notice = format!("Could not generate Smart deployment: {error}"),
+            Err(SmartDeploymentError::Generate(error)) => {
+                self.notice = format!("Could not generate Smart deployment: {error}")
+            }
+            Err(SmartDeploymentError::Apply(error)) => {
+                self.notice = format!("Could not apply Smart deployment: {error}")
+            }
         }
     }
 
@@ -781,8 +743,8 @@ impl WebGame {
             demo_display,
             levels.unwrap_or_else(|| "null".into()),
             autoplay_budget.map(|value| value.to_string()).unwrap_or_else(|| "null".into()),
-            self.autoplay_steps,
-            DEMO_STEP_LIMIT,
+            self.autoplay.as_ref().map_or(0, AutoplaySession::steps),
+            AUTOPLAY_STEP_LIMIT,
             self.autoplay_step_limit_reached,
             demo_finished
         )
@@ -883,7 +845,6 @@ impl WebGame {
         self.autoplay = None;
         self.autoplay_levels = None;
         self.autoplay_budget = None;
-        self.autoplay_steps = 0;
         self.autoplay_step_limit_reached = false;
     }
 
@@ -936,46 +897,21 @@ impl WebGame {
                 Err(error) => self.notice = format!("Could not encode deployment: {error}"),
             }
         } else if let Some(settings) = self.practice_settings {
-            let agent = settings.human.opponent();
-            let candidate =
-                match PracticePolicy::with_level(0xA17E, settings.budget, settings.level)
-                    .deployment_candidate(agent, &[], 0)
-                {
-                    Ok(candidate) => candidate,
-                    Err(error) => {
-                        self.notice =
-                            format!("Could not generate intelligence deployment: {error}");
-                        return;
-                    }
-                };
-            let agent_deployment: Vec<_> = candidate
-                .placements
-                .iter()
-                .map(|placement| DeploymentPiece {
-                    piece: placement.piece,
-                    position: placement.position,
-                })
-                .collect();
-            let human_deployment = self.setup.deployments[player_index(settings.human)].clone();
-            let (white, black) = if settings.human == Player::White {
-                (human_deployment, agent_deployment)
-            } else {
-                (agent_deployment, human_deployment)
-            };
-            match PracticeMatch::new_with_level(
-                placed_pieces(Player::White, white),
-                placed_pieces(Player::Black, black),
-                self.setup.first_player,
+            match local_play::start_practice(
                 settings.human,
-                0xA17E,
-                settings.budget,
+                &self.setup.deployments[player_index(settings.human)],
+                self.setup.first_player,
                 settings.level,
+                settings.budget,
             ) {
                 Ok(practice) => {
                     self.practice = Some(practice);
                     self.screen = Screen::Playing;
                     self.notice = "Local practice match started.".into();
                     self.advance_practice_agent();
+                }
+                Err(LocalMatchError::Deployment { error, .. }) => {
+                    self.notice = format!("Could not generate intelligence deployment: {error}")
                 }
                 Err(error) => {
                     self.notice = format!("Could not start local practice match: {error}");
@@ -1120,16 +1056,6 @@ impl WebGame {
     }
 }
 
-fn candidate_deployment(placements: Vec<CandidatePlacement>) -> Vec<DeploymentPiece> {
-    placements
-        .into_iter()
-        .map(|placement| DeploymentPiece {
-            piece: placement.piece,
-            position: placement.position,
-        })
-        .collect()
-}
-
 impl Default for WebGame {
     fn default() -> Self {
         Self::new()
@@ -1165,17 +1091,6 @@ fn level_name(level: IntelligenceLevel) -> &'static str {
         IntelligenceLevel::Strong => "strong",
     }
 }
-fn placed_pieces(player: Player, deployment: Vec<DeploymentPiece>) -> Vec<PlacedPiece> {
-    deployment
-        .into_iter()
-        .map(|piece| PlacedPiece {
-            id: gotg_client::local_piece_id(piece.position),
-            owner: player,
-            piece: piece.piece,
-            position: piece.position,
-        })
-        .collect()
-}
 fn player_name(player: Player) -> &'static str {
     if player == Player::White {
         "White"
@@ -1191,6 +1106,7 @@ fn json_string(value: &str) -> String {
 mod tests {
     use super::*;
     use gotg_core::{GameAction, GameRecorder, PlacedPiece};
+    use gotg_protocol::DeploymentPiece;
     use gotg_protocol::MaskedPiece;
 
     fn completed_history(viewer: Player) -> gotg_core::PublicGameHistory {
@@ -1445,13 +1361,13 @@ mod tests {
     fn browser_autoplay_step_cap_is_not_a_game_result_and_stop_returns_to_setup() {
         let mut game = WebGame::new();
         game.start_autoplay("white", "practice", "practice", 1);
-        game.autoplay_steps = DEMO_STEP_LIMIT;
+        game.autoplay = game.autoplay.take().map(|demo| demo.with_step_limit(0));
         let before = game.demo_display_json();
         game.autoplay_step();
 
         let capped: serde_json::Value =
             serde_json::from_str(&game.state_json()).expect("valid capped demo state");
-        assert_eq!(capped["autoplay_steps"], DEMO_STEP_LIMIT);
+        assert_eq!(capped["autoplay_steps"], 0);
         assert_eq!(capped["autoplay_step_limit_reached"], true);
         assert!(capped["demo_display"]["state"].get("InProgress").is_some());
         assert_eq!(capped["demo_display"]["state"].get("Finished"), None);

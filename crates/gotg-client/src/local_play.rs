@@ -1,0 +1,256 @@
+//! Local intelligence play shared by the client apps: practice setup, Smart
+//! deployment completion, and the two-agent demo.
+//!
+//! Apps own rendering, messages, and playback timing. Seeds that differ
+//! between apps are passed in.
+
+use crate::{local_piece_id, DeploymentDraft, DeploymentDraftError};
+use gotg_core::{PlacedPiece, Player};
+use gotg_intelligence::{AutoplayMatch, ManualPlacement, PracticePolicy};
+use gotg_protocol::DeploymentPiece;
+use thiserror::Error;
+
+pub use gotg_intelligence::{
+    CandidateBudget, DemoDisplayFrame, DemoStep, IntelligenceError, IntelligenceLevel, MatchError,
+    PracticeMatch,
+};
+
+/// Maximum agent turns a demo plays. This is a presentation limit, not a rule.
+pub const AUTOPLAY_STEP_LIMIT: usize = 500;
+
+const PRACTICE_AGENT_SEED: u64 = 0xA17E;
+const SMART_DEPLOYMENT_SEED: u64 = 0x51A1;
+
+/// Why Smart completion of a draft failed. The draft is left unchanged.
+#[derive(Debug, Error)]
+pub enum SmartDeploymentError {
+    /// No candidate could be generated.
+    #[error("{0}")]
+    Generate(#[from] IntelligenceError),
+    /// The candidate could not be applied to the draft.
+    #[error("{0}")]
+    Apply(#[from] DeploymentDraftError),
+}
+
+/// Why a local match could not start.
+#[derive(Debug, Error)]
+pub enum LocalMatchError {
+    /// No deployment could be generated for an agent.
+    #[error("{error}")]
+    Deployment {
+        /// Side whose deployment failed.
+        player: Player,
+        /// Underlying generation error.
+        error: IntelligenceError,
+    },
+    /// The match rejected the deployments.
+    #[error("{0}")]
+    Match(#[from] MatchError),
+}
+
+/// Completes the draft around its manual placements and applies the result.
+/// Returns the applied candidate's ordinal.
+pub fn apply_smart_completion(
+    draft: &mut DeploymentDraft,
+    level: IntelligenceLevel,
+    budget: CandidateBudget,
+    ordinal: u64,
+) -> Result<u64, SmartDeploymentError> {
+    let manual: Vec<_> = draft
+        .pieces()
+        .iter()
+        .filter(|placed| !draft.is_automated(placed.position))
+        .map(|placed| ManualPlacement {
+            piece: placed.piece,
+            position: placed.position,
+        })
+        .collect();
+    let candidate = PracticePolicy::with_level(SMART_DEPLOYMENT_SEED, budget, level)
+        .deployment_candidate(draft.player(), &manual, ordinal)?;
+    let pieces = candidate
+        .placements
+        .iter()
+        .map(|placed| DeploymentPiece {
+            piece: placed.piece,
+            position: placed.position,
+        })
+        .collect();
+    draft.apply_completion(pieces)?;
+    Ok(candidate.ordinal)
+}
+
+/// Starts a human-versus-intelligence match from the human's deployment.
+pub fn start_practice(
+    human: Player,
+    human_deployment: &[DeploymentPiece],
+    first: Player,
+    level: IntelligenceLevel,
+    budget: CandidateBudget,
+) -> Result<PracticeMatch, LocalMatchError> {
+    let agent = agent_army(human.opponent(), PRACTICE_AGENT_SEED, level, budget)?;
+    let human_army = placed(human, human_deployment.iter().cloned());
+    let (white, black) = match human {
+        Player::White => (human_army, agent),
+        Player::Black => (agent, human_army),
+    };
+    Ok(PracticeMatch::new_with_level(
+        white,
+        black,
+        first,
+        human,
+        PRACTICE_AGENT_SEED,
+        budget,
+        level,
+    )?)
+}
+
+/// A local two-agent demo that stops advancing at its step limit.
+pub struct AutoplaySession {
+    game: AutoplayMatch,
+    steps: usize,
+    step_limit: usize,
+}
+
+impl AutoplaySession {
+    /// Deploys both agents. Arrays are ordered White, then Black.
+    pub fn start(
+        first: Player,
+        seeds: [u64; 2],
+        levels: [IntelligenceLevel; 2],
+        budget: CandidateBudget,
+    ) -> Result<Self, LocalMatchError> {
+        let white = agent_army(Player::White, seeds[0], levels[0], budget)?;
+        let black = agent_army(Player::Black, seeds[1], levels[1], budget)?;
+        let game = AutoplayMatch::new_with_levels(
+            white, black, first, seeds[0], seeds[1], budget, levels,
+        )?;
+        Ok(Self {
+            game,
+            steps: 0,
+            step_limit: AUTOPLAY_STEP_LIMIT,
+        })
+    }
+
+    /// Lowers the step limit, for a shorter demo or a test.
+    pub fn with_step_limit(mut self, limit: usize) -> Self {
+        self.step_limit = limit.min(AUTOPLAY_STEP_LIMIT);
+        self
+    }
+
+    /// Plays one agent turn, or returns `None` once the limit is reached.
+    pub fn step(&mut self) -> Option<Result<DemoStep, MatchError>> {
+        if self.at_step_limit() {
+            return None;
+        }
+        let result = self.game.step();
+        if result.is_ok() {
+            self.steps += 1;
+        }
+        Some(result)
+    }
+
+    /// Accepted agent turns so far.
+    pub fn steps(&self) -> usize {
+        self.steps
+    }
+
+    /// Whether the presentation limit has been reached.
+    pub fn at_step_limit(&self) -> bool {
+        self.steps >= self.step_limit
+    }
+
+    /// Both armies with ranks, for local display only.
+    pub fn demo_display_frame(&self) -> DemoDisplayFrame {
+        self.game.demo_display_frame()
+    }
+}
+
+fn agent_army(
+    player: Player,
+    seed: u64,
+    level: IntelligenceLevel,
+    budget: CandidateBudget,
+) -> Result<Vec<PlacedPiece>, LocalMatchError> {
+    let candidate = PracticePolicy::with_level(seed, budget, level)
+        .deployment_candidate(player, &[], 0)
+        .map_err(|error| LocalMatchError::Deployment { player, error })?;
+    Ok(placed(
+        player,
+        candidate.placements.iter().map(|placed| DeploymentPiece {
+            piece: placed.piece,
+            position: placed.position,
+        }),
+    ))
+}
+
+fn placed(player: Player, pieces: impl Iterator<Item = DeploymentPiece>) -> Vec<PlacedPiece> {
+    pieces
+        .map(|piece| PlacedPiece {
+            id: local_piece_id(piece.position),
+            owner: player,
+            piece: piece.piece,
+            position: piece.position,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn budget() -> CandidateBudget {
+        CandidateBudget::new(1).expect("valid budget")
+    }
+
+    #[test]
+    fn smart_completion_keeps_manual_placements() {
+        let mut draft = DeploymentDraft::new(Player::White);
+        draft
+            .place_next(gotg_core::Position { row: 1, col: 4 })
+            .expect("home square");
+        let manual = draft.pieces()[0].clone();
+
+        let ordinal = apply_smart_completion(&mut draft, IntelligenceLevel::Standard, budget(), 3)
+            .expect("candidate applies");
+
+        assert_eq!(ordinal, 3);
+        assert_eq!(draft.pieces().len(), 21);
+        assert!(draft.pieces().contains(&manual));
+    }
+
+    #[test]
+    fn practice_starts_for_either_human_side() {
+        for human in [Player::White, Player::Black] {
+            let mut draft = DeploymentDraft::new(human);
+            apply_smart_completion(&mut draft, IntelligenceLevel::Practice, budget(), 0)
+                .expect("candidate applies");
+            let practice = start_practice(
+                human,
+                draft.pieces(),
+                Player::White,
+                IntelligenceLevel::Practice,
+                budget(),
+            )
+            .expect("practice starts");
+            assert_eq!(practice.human_view().viewer, human);
+        }
+    }
+
+    #[test]
+    fn autoplay_counts_turns_and_stops_at_the_limit() {
+        let mut session = AutoplaySession::start(
+            Player::White,
+            [1, 2],
+            [IntelligenceLevel::Practice; 2],
+            budget(),
+        )
+        .expect("demo starts")
+        .with_step_limit(1);
+
+        assert!(matches!(session.step(), Some(Ok(_))));
+        assert_eq!(session.steps(), 1);
+        let frame = session.demo_display_frame();
+        assert!(session.step().is_none());
+        assert_eq!(session.demo_display_frame(), frame);
+    }
+}

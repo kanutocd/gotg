@@ -9,6 +9,7 @@ readme = "README.md"
 
 [dependencies]
 gotg-core.workspace     = true
+gotg-intelligence.workspace = true
 gotg-protocol.workspace = true
 serde.workspace         = true
 thiserror.workspace     = true

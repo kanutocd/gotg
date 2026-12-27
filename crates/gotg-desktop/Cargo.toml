@@ -13,5 +13,4 @@ eframe                  = "0.38"
 gotg-core.workspace      = true
 gotg-assets.workspace   = true
 gotg-client.workspace   = true
-gotg-intelligence.workspace = true
 gotg-protocol.workspace = true

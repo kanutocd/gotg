@@ -1699,6 +1699,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.2.17",
  "gotg-core",
+ "gotg-intelligence",
  "gotg-protocol",
  "rand",
  "serde",
@@ -1726,7 +1727,6 @@ dependencies = [
  "gotg-assets",
  "gotg-client",
  "gotg-core",
- "gotg-intelligence",
  "gotg-protocol",
 ]
 
@@ -1774,7 +1774,6 @@ dependencies = [
  "crossterm",
  "gotg-client",
  "gotg-core",
- "gotg-intelligence",
  "gotg-protocol",
  "ratatui",
 ]
@@ -1785,7 +1784,6 @@ version = "0.3.0"
 dependencies = [
  "gotg-client",
  "gotg-core",
- "gotg-intelligence",
  "gotg-protocol",
  "serde_json",
  "wasm-bindgen",
