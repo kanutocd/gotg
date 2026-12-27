@@ -84,10 +84,11 @@ The example shows one entry; send all 21. Once both deployments pass core valida
 Run the workspace checks with:
 
 ```sh
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+./scripts/check.sh
 ```
+
+The script needs Node.js and the `wasm32-unknown-unknown` Rust target. CI runs
+the same script.
 
 ## License
 

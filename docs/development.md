@@ -15,10 +15,11 @@ From the repository root, build the workspace and run its checks:
 
 ```bash
 cargo build --workspace
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+./scripts/check.sh
 ```
+
+The script needs Node.js and the `wasm32-unknown-unknown` Rust target. CI runs
+the same script.
 
 To build the browser frontend, install the WebAssembly target and matching
 `wasm-bindgen` CLI, then run:

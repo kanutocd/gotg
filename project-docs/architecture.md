@@ -216,7 +216,7 @@ These are current architectural choices; this section summarizes rationale and i
 | Protocol clarity | A message with an unsupported version is rejected rather than decoded as if it used the current schema. |
 | Recoverability | A disconnected player may reconnect while the in-memory room exists; recovery after server process loss is currently unsupported. |
 | Frontend independence | A new or substantially evolved client can integrate through the shared domain/protocol APIs without requiring core changes for rendering or commercial product features. |
-| Build confidence | CI checks formatting, lint, Rust tests, Wasm compilation, browser JavaScript syntax, and browser demo generation; documentation and release workflows build their respective deliverables. |
+| Build confidence | CI checks formatting, lint, Rust tests, rustdoc warnings, Wasm compilation, browser JavaScript syntax and tests, and browser demo generation; documentation and release workflows build their respective deliverables. |
 
 ## 11. Risks and Technical Debt
 

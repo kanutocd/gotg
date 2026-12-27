@@ -108,10 +108,11 @@ When a piece moves onto an orthogonally adjacent square occupied by an enemy pie
 Before declaring any milestone complete, run the following command suite and ensure 0 errors and 0 warnings:
 
 ```bash
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+./scripts/check.sh
 ```
+
+The script needs Node.js and the `wasm32-unknown-unknown` Rust target. CI runs
+the same script.
 
 ### Cross-crate implementation guidance
 
