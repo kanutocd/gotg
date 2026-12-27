@@ -11,6 +11,7 @@ This file records released behavior and meaningful changes prepared for the next
 - `GET /rooms` listed every room, including full and in-progress matches. It now lists only rooms with a free seat.
 - CI now runs `scripts/check.sh`, which adds the browser JavaScript tests and a rustdoc warning check.
 - The Practice AI no longer rewards advancing its own Flag. All AI tiers now take a Flag move that wins immediately.
+- Desktop autoplay sped up whenever the window repainted, such as while the mouse moved. It now waits 450 ms between steps.
 
 ## `0.3.0`
 ### Added

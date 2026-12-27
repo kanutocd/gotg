@@ -14,6 +14,7 @@ use gotg_protocol::{
     ViewGameState, ROSTER,
 };
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Screen {
@@ -31,6 +32,8 @@ enum LocalMode {
     Practice(Player),
     Demo,
 }
+
+const AUTOPLAY_STEP_INTERVAL: Duration = Duration::from_millis(450);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum FinalizationEffect {
@@ -81,6 +84,7 @@ struct GameApp {
     local_practice: Option<PracticeMatch>,
     autoplay: Option<AutoplayMatch>,
     autoplay_running: bool,
+    autoplay_last_step: Option<Instant>,
     autoplay_steps: usize,
     autoplay_notice: String,
 }
@@ -131,6 +135,7 @@ impl GameApp {
             local_practice: None,
             autoplay: None,
             autoplay_running: false,
+            autoplay_last_step: None,
             autoplay_steps: 0,
             autoplay_notice: String::new(),
         }
@@ -786,9 +791,14 @@ impl eframe::App for GameApp {
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll_network();
         if self.autoplay_running {
-            self.autoplay_step();
+            // Input events repaint too, so step by elapsed time, not by frame.
+            let now = Instant::now();
+            if autoplay_wait(self.autoplay_last_step, now).is_zero() {
+                self.autoplay_step();
+                self.autoplay_last_step = Some(now);
+            }
             root.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(450));
+                .request_repaint_after(autoplay_wait(self.autoplay_last_step, now));
         }
         if self.startup_pending {
             self.startup_pending = false;
@@ -1359,6 +1369,13 @@ fn deployment_with_ids(
         .collect()
 }
 
+/// Time left before autoplay may take its next step; zero means step now.
+fn autoplay_wait(last_step: Option<Instant>, now: Instant) -> Duration {
+    last_step.map_or(Duration::ZERO, |last| {
+        AUTOPLAY_STEP_INTERVAL.saturating_sub(now.saturating_duration_since(last))
+    })
+}
+
 fn draw_autoplay_frame(app: &mut GameApp, ui: &mut egui::Ui, frame: DemoDisplayFrame) {
     let pieces: Vec<_> = frame
         .pieces
@@ -1382,8 +1399,8 @@ fn draw_autoplay_frame(app: &mut GameApp, ui: &mut egui::Ui, frame: DemoDisplayF
                     ui.label("Step is available while paused.");
                 } else if ui.button("Play").clicked() {
                     app.autoplay_running = true;
-                    ui.ctx()
-                        .request_repaint_after(std::time::Duration::from_millis(450));
+                    app.autoplay_last_step = None;
+                    ui.ctx().request_repaint();
                 }
                 if !app.autoplay_running && ui.button("Step").clicked() {
                     app.autoplay_step();
@@ -1585,6 +1602,20 @@ fn piece_short(piece: Piece) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn autoplay_waits_for_the_full_interval_between_steps() {
+        let start = Instant::now();
+        assert_eq!(autoplay_wait(None, start), Duration::ZERO);
+        // An early repaint, such as one caused by mouse movement.
+        let early = start + Duration::from_millis(16);
+        assert_eq!(
+            autoplay_wait(Some(start), early),
+            AUTOPLAY_STEP_INTERVAL - Duration::from_millis(16)
+        );
+        let due = start + AUTOPLAY_STEP_INTERVAL;
+        assert_eq!(autoplay_wait(Some(start), due), Duration::ZERO);
+    }
 
     #[test]
     fn deployment_drag_allows_repositioning_only_to_an_empty_home_square() {
