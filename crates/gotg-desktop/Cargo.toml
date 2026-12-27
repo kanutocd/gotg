@@ -8,7 +8,8 @@ repository.workspace = true
 readme = "README.md"
 
 [dependencies]
-egui_extras             = { version = "0.38", default-features = false, features = ["svg"] }
+egui_extras             = { version = "0.38", default-features = false, features = ["svg", "svg_text"] }
+resvg                   = { version = "0.50", default-features = false }
 eframe                  = "0.38"
 gotg-core.workspace      = true
 gotg-assets.workspace   = true

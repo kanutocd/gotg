@@ -2,6 +2,16 @@
 
 This file records released behavior and meaningful changes prepared for the next release.
 
+## Unreleased
+
+### Added
+
+- Simplified board-sized piece art with font-free labels, used on the desktop and browser boards. Deployment previews keep the full art.
+
+### Fixed
+
+- The desktop app now renders the names on the full piece art.
+
 ## `0.3.2`
 
 ### Added

@@ -1,5 +1,5 @@
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
-use gotg_assets::piece_svg;
+use gotg_assets::{board_piece_svg, piece_svg};
 use gotg_client::local_play::{
     self, AutoplaySession, CandidateBudget, DemoDisplayFrame, DemoSetup, IntelligenceLevel,
     MatchError, PracticeMatch, SmartDeploymentError, AUTOPLAY_STEP_LIMIT,
@@ -70,7 +70,10 @@ struct GameApp {
     pending_deployment_removal: Option<Position>,
     confirm_discard_deployment: bool,
     notice: String,
+    /// Simplified art drawn on the board.
     textures: BTreeMap<(Player, Piece), TextureHandle>,
+    /// Full art shown in the deployment preview.
+    preview_textures: BTreeMap<(Player, Piece), TextureHandle>,
     config: ClientConfig,
     room_code_input: String,
     network: Option<NetworkConnection>,
@@ -92,19 +95,29 @@ struct GameApp {
 impl GameApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let config = ClientConfig::from_env();
+        // The full art has live <text> labels, which need system fonts.
+        let mut svg_options = resvg::usvg::Options::default();
+        svg_options.fontdb_mut().load_system_fonts();
+        let load = |name: String, bytes: Option<&[u8]>| {
+            let image = egui_extras::image::load_svg_bytes(bytes?, &svg_options).ok()?;
+            Some(
+                cc.egui_ctx
+                    .load_texture(name, image, egui::TextureOptions::LINEAR),
+            )
+        };
         let mut textures = BTreeMap::new();
+        let mut preview_textures = BTreeMap::new();
         for owner in [Player::White, Player::Black] {
             for piece in ROSTER {
                 if textures.contains_key(&(owner, piece)) {
                     continue;
                 }
                 let file = asset_name(piece, owner);
-                let bytes = piece_svg(file).unwrap_or(&[]);
-                if let Ok(image) = egui_extras::image::load_svg_bytes(bytes, &Default::default()) {
-                    let texture =
-                        cc.egui_ctx
-                            .load_texture(file, image, egui::TextureOptions::LINEAR);
+                if let Some(texture) = load(format!("board/{file}"), board_piece_svg(file)) {
                     textures.insert((owner, piece), texture);
+                }
+                if let Some(texture) = load(format!("full/{file}"), piece_svg(file)) {
+                    preview_textures.insert((owner, piece), texture);
                 }
             }
         }
@@ -122,6 +135,7 @@ impl GameApp {
             confirm_discard_deployment: false,
             notice: "Choose who moves first, then deploy your army.".into(),
             textures,
+            preview_textures,
             room_code_input: config.room_code.clone().unwrap_or_default(),
             startup_pending: config.startup_mode != ClientStartupMode::Interactive,
             config,
@@ -1098,7 +1112,7 @@ impl eframe::App for GameApp {
                                     .and_then(DeploymentDraft::next_piece)
                                 {
                                     ui.label("Next piece");
-                                    if let Some(texture) = self.textures.get(&(player, piece)) {
+                                    if let Some(texture) = self.preview_textures.get(&(player, piece)) {
                                         ui.image((texture.id(), Vec2::new(150.0, 100.0)));
                                     }
                                     ui.strong(format!("{piece:?}"));

@@ -13,6 +13,7 @@ import {
 } from "./deployment-controls.mjs";
 
 const assets = "./assets/pieces/";
+const boardAssets = "./assets/board/";
 const pieceFiles = {
   General5Star: "001", General4Star: "002", General3Star: "003", General2Star: "004", General1Star: "005",
   Colonel: "006", LtColonel: "007", Major: "008", Captain: "009", FirstLieutenant: "010",
@@ -122,7 +123,7 @@ function fileFor(piece, owner) {
 }
 function icon(piece, owner) {
   const file = fileFor(piece, owner);
-  return file ? `<img src="${assets}${file}" alt="${owner} ${shortNames[piece] ?? "piece"}" draggable="false" />` : `<span class="piece-label">${shortNames[piece] ?? "piece"}</span>`;
+  return file ? `<img src="${boardAssets}${file}" alt="${owner} ${shortNames[piece] ?? "piece"}" draggable="false" />` : `<span class="piece-label">${shortNames[piece] ?? "piece"}</span>`;
 }
 function boardMarkup(view, deployment, cursor = null, deploymentOwner = "White") {
   const pieces = view ? view.pieces.map((item) => ({ ...item, visible: item.piece.visibility === "visible" ? item.piece.piece : null })) : deployment.map((item) => ({ ...item, owner: deploymentOwner, visible: item.piece }));
