@@ -2,17 +2,29 @@
 
 This file records released behavior and meaningful changes prepared for the next release.
 
-## Unreleased
+## `0.3.1`
+
+### Added
+
+- `gotg_client::local_play`, shared practice setup, Smart deployment, and the two-agent demo with its 500-step limit.
+
+### Changed
+
+- The desktop, TUI, and browser apps no longer depend on `gotg-intelligence` directly; `gotg-client` does, so it is now published first.
+- The Practice AI no longer rewards advancing its own Flag. All AI tiers now take a Flag move that wins immediately, so AI moves differ from `0.3.0`.
+- CI now runs `scripts/check.sh`, which adds the browser JavaScript tests and a rustdoc warning check.
 
 ### Fixed
 
 - Hidden opponent ranks could be inferred from piece IDs in hot-seat and local intelligence matches. Local IDs now derive from each piece's starting square. Server-hosted matches were not affected.
-- When a Flag was awaiting its final challenge, the opponent could win by moving their own Flag to the far back rank. The waiting Flag now wins if it survives that turn. Replaying a recorded match that ended this way now gives the corrected winner.
+- When a Flag was awaiting its final challenge, the opponent could win by moving their own Flag to the far back rank. The waiting Flag now wins if it survives that turn.
 - `GET /rooms` listed every room, including full and in-progress matches. It now lists only rooms with a free seat.
-- CI now runs `scripts/check.sh`, which adds the browser JavaScript tests and a rustdoc warning check.
-- The Practice AI no longer rewards advancing its own Flag. All AI tiers now take a Flag move that wins immediately.
 - Desktop autoplay sped up whenever the window repainted, such as while the mouse moved. It now waits 450 ms between steps.
-- Practice setup, Smart deployment, and the autoplay step limit moved into `gotg_client::local_play`. The apps no longer depend on `gotg-intelligence` directly, and it is now published before `gotg-client`.
+
+### Compatibility
+
+- The wire protocol remains version 3 and the game rules version remains 1.
+- A recorded match that ended in the Flag race described above now replays with the corrected winner.
 
 ## `0.3.0`
 ### Added

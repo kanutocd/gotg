@@ -1690,11 +1690,11 @@ dependencies = [
 
 [[package]]
 name = "gotg-assets"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "gotg-client"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "futures-util",
  "getrandom 0.2.17",
@@ -1711,7 +1711,7 @@ dependencies = [
 
 [[package]]
 name = "gotg-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1720,7 +1720,7 @@ dependencies = [
 
 [[package]]
 name = "gotg-desktop"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "eframe",
  "egui_extras",
@@ -1732,7 +1732,7 @@ dependencies = [
 
 [[package]]
 name = "gotg-intelligence"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "getrandom 0.2.17",
  "gotg-core",
@@ -1742,7 +1742,7 @@ dependencies = [
 
 [[package]]
 name = "gotg-protocol"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "gotg-core",
  "serde",
@@ -1752,7 +1752,7 @@ dependencies = [
 
 [[package]]
 name = "gotg-server"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -1769,7 +1769,7 @@ dependencies = [
 
 [[package]]
 name = "gotg-tui"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "crossterm",
  "gotg-client",
@@ -1780,7 +1780,7 @@ dependencies = [
 
 [[package]]
 name = "gotg-web"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "gotg-client",
  "gotg-core",
