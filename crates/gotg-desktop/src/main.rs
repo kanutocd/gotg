@@ -596,7 +596,7 @@ impl GameApp {
         allow_deployment_drag: bool,
     ) -> (Option<Position>, Option<(Position, Position)>) {
         let available = ui.available_size();
-        let cell = (available.x.min(available.y * 9.0 / 8.0) / 9.0).clamp(36.0, 72.0);
+        let cell = board_cell(available);
         let board_size = Vec2::new(cell * 9.0, cell * 8.0);
         let (rect, _) = ui.allocate_exact_size(board_size, Sense::hover());
         let painter = ui.painter_at(rect);
@@ -666,7 +666,7 @@ impl GameApp {
                         if let Some(texture) = self.textures.get(&(*owner, *rank)) {
                             painter.image(
                                 texture.id(),
-                                cell_rect.shrink(3.0),
+                                piece_rect(cell_rect),
                                 Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                                 Color32::WHITE,
                             );
@@ -682,7 +682,7 @@ impl GameApp {
                     } else {
                         painter.circle_filled(
                             cell_rect.center(),
-                            (cell * 0.29).min(18.0),
+                            cell * 0.29,
                             if *owner == Player::White {
                                 Color32::from_rgb(238, 232, 218)
                             } else {
@@ -970,7 +970,7 @@ impl eframe::App for GameApp {
                                 }
                             }
                             ui.add_space(20.0);
-                            ui.vertical(|ui| {
+                            side_panel(ui, |ui| {
                                 ui.heading(format!("{player:?} deployment"));
                                 ui.label("Your ranks remain hidden from the next player.");
                                 let draft_complete = self
@@ -1223,7 +1223,7 @@ impl eframe::App for GameApp {
                                     }
                                 }
                                 ui.add_space(20.0);
-                                ui.vertical(|ui| {
+                                side_panel(ui, |ui| {
                                     ui.heading(format!("Your view: {viewer:?}"));
                                     match state {
                                         ViewGameState::InProgress { turn, pending_draw } => {
@@ -1330,6 +1330,30 @@ impl eframe::App for GameApp {
     }
 }
 
+/// Width kept free beside the board, including the gap before the side panel.
+const SIDE_PANEL_SPACE: f32 = 300.0;
+const MIN_CELL: f32 = 36.0;
+
+/// Largest square cell that fits the 9x8 board next to the side panel.
+fn board_cell(available: Vec2) -> f32 {
+    ((available.x - SIDE_PANEL_SPACE) / 9.0)
+        .min(available.y / 8.0)
+        .floor()
+        .max(MIN_CELL)
+}
+
+/// The 3:2 piece art, centred in its square so it is not stretched.
+fn piece_rect(cell: Rect) -> Rect {
+    let width = cell.width() - 4.0;
+    Rect::from_center_size(cell.center(), Vec2::new(width, width * 2.0 / 3.0))
+}
+
+fn side_panel(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
+    egui::ScrollArea::vertical()
+        .id_salt("side-panel")
+        .show(ui, |ui| ui.vertical(contents));
+}
+
 fn is_legal_deployment_destination(
     pieces: &[(Position, Player, Option<Piece>)],
     from: Position,
@@ -1361,7 +1385,7 @@ fn draw_autoplay_frame(app: &mut GameApp, ui: &mut egui::Ui, frame: DemoDisplayF
     ui.horizontal_top(|ui| {
         let _ = app.board(ui, &pieces, None, None, false);
         ui.add_space(20.0);
-        ui.vertical(|ui| {
+        side_panel(ui, |ui| {
             ui.heading("Intelligence demo");
             ui.label("Local demo: both armies' ranks are visible.");
             if let ViewGameState::InProgress { turn, .. } = frame.state {
@@ -1369,7 +1393,7 @@ fn draw_autoplay_frame(app: &mut GameApp, ui: &mut egui::Ui, frame: DemoDisplayF
             }
             if let Some(demo_setup) = app.demo_setup {
                 for player in [Player::White, Player::Black] {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         let ordinal = demo_setup.ordinal(player);
                         ui.label(format!(
                             "{player:?} formation {} · {}",
@@ -1387,7 +1411,7 @@ fn draw_autoplay_frame(app: &mut GameApp, ui: &mut egui::Ui, frame: DemoDisplayF
                         }
                     });
                 }
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui.button("Start game").clicked() {
                         app.demo_setup = None;
                         app.autoplay_running = true;
@@ -1402,7 +1426,7 @@ fn draw_autoplay_frame(app: &mut GameApp, ui: &mut egui::Ui, frame: DemoDisplayF
                     }
                 });
             } else {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if app.autoplay_running {
                         if ui.button("Pause").clicked() {
                             app.autoplay_running = false;
@@ -1443,7 +1467,9 @@ fn draw_autoplay_frame(app: &mut GameApp, ui: &mut egui::Ui, frame: DemoDisplayF
 fn main() -> eframe::Result {
     let viewport = app_icon()
         .map(|icon| egui::ViewportBuilder::default().with_icon(icon))
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .with_inner_size([1024.0, 720.0])
+        .with_min_inner_size([800.0, 600.0]);
     eframe::run_native(
         "Game of the Generals",
         eframe::NativeOptions {
@@ -1679,5 +1705,19 @@ mod tests {
         assert!(!should_restore_submitted_deployment(true, true, false));
         assert!(!should_restore_submitted_deployment(false, true, true));
         assert!(should_restore_submitted_deployment(true, true, true));
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    #[test]
+    fn board_grows_with_the_window_and_leaves_room_for_the_panel() {
+        let small = board_cell(Vec2::new(760.0, 510.0));
+        let large = board_cell(Vec2::new(1880.0, 1040.0));
+        assert!(large > small);
+        assert!(small * 9.0 + SIDE_PANEL_SPACE <= 760.0);
+        assert!(large * 8.0 <= 1040.0);
     }
 }

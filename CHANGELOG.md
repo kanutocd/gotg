@@ -11,6 +11,7 @@ This file records released behavior and meaningful changes prepared for the next
 ### Fixed
 
 - The desktop app now renders the names on the full piece art.
+- The desktop board scales with the window, pieces keep their 3:2 shape, and the side panel wraps and scrolls instead of clipping.
 
 ## `0.3.2`
 
