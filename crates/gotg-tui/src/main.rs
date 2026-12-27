@@ -678,8 +678,9 @@ impl App {
             Ok(ordinal) => {
                 self.smart_ordinal = self.smart_ordinal.wrapping_add(1);
                 self.notice = format!(
-                    "Smart completion {} applied: {}/21 placed. Press f to finalize.",
+                    "Smart completion {} ({}) applied: {}/21 placed. Press f to finalize.",
                     ordinal + 1,
+                    local_play::smart_strategy(level, ordinal).name(),
                     self.deployment_drafts[player_index(player)].pieces().len()
                 );
             }
@@ -1261,9 +1262,11 @@ fn draw_demo(frame: &mut Frame<'_>, app: &App, area: ratatui::layout::Rect) {
     );
     let formations = app.demo_setup.map(|setup| {
         format!(
-            "White formation {} (w/W)\nBlack formation {} (k/K)\nEnter start · x back",
+            "White formation {} (w/W)\n{}\nBlack formation {} (k/K)\n{}\nEnter start · x back",
             setup.ordinal(Player::White) + 1,
-            setup.ordinal(Player::Black) + 1
+            setup.strategy(Player::White).name(),
+            setup.ordinal(Player::Black) + 1,
+            setup.strategy(Player::Black).name()
         )
     });
     let playback = if let Some(formations) = formations.as_deref() {

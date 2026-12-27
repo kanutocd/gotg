@@ -9,6 +9,8 @@ This file records released behavior and meaningful changes prepared for the next
 - The practice opponent now draws a new seed for each match, so its formation and moves vary. `start_practice_seeded` reproduces a match.
 - The two-agent demo now lets you choose a deployment candidate for White and for Black before starting the game, in the TUI, desktop, and browser apps.
 - The browser and desktop setup screens show "First move" as a setting for every new match, not only hot-seat.
+- Automated formations now leave no more than two empty squares side by side, and keep at least one Spy and three Privates off the back row. Manual placements are never moved.
+- The apps show the strategy name with each Smart deployment and demo formation.
 
 ## `0.3.1`
 

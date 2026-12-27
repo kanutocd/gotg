@@ -11,8 +11,8 @@ use gotg_protocol::DeploymentPiece;
 use thiserror::Error;
 
 pub use gotg_intelligence::{
-    CandidateBudget, DemoDisplayFrame, DemoStep, IntelligenceError, IntelligenceLevel, MatchError,
-    PracticeMatch,
+    CandidateBudget, DemoDisplayFrame, DemoStep, DeploymentStrategy, IntelligenceError,
+    IntelligenceLevel, MatchError, PracticeMatch,
 };
 
 /// Maximum agent turns a demo plays. This is a presentation limit, not a rule.
@@ -76,6 +76,12 @@ pub fn apply_smart_completion(
         .collect();
     draft.apply_completion(pieces)?;
     Ok(candidate.ordinal)
+}
+
+/// The strategy behind Smart deployment candidate `ordinal` at `level`.
+pub fn smart_strategy(level: IntelligenceLevel, ordinal: u64) -> DeploymentStrategy {
+    PracticePolicy::with_level(SMART_DEPLOYMENT_SEED, CandidateBudget::default(), level)
+        .deployment_strategy(ordinal)
 }
 
 /// Starts a human-versus-intelligence match from the human's deployment, with
@@ -150,6 +156,13 @@ impl DemoSetup {
     /// The candidate number for `player`, counting from zero.
     pub fn ordinal(&self, player: Player) -> u64 {
         self.ordinals[side(player)]
+    }
+
+    /// The strategy behind `player`'s current candidate.
+    pub fn strategy(&self, player: Player) -> DeploymentStrategy {
+        let index = side(player);
+        PracticePolicy::with_level(self.seeds[index], self.budget, self.levels[index])
+            .deployment_strategy(self.ordinals[index])
     }
 
     /// Moves `player` to the next deployment candidate.

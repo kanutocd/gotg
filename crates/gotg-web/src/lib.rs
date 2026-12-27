@@ -758,7 +758,7 @@ impl WebGame {
             )
         });
         format!(
-            "{{\"phase\":{},\"player\":{},\"setup_handoff\":{},\"placed\":{},\"unplaced\":{},\"can_automate\":{},\"next_piece\":{},\"deployment\":{},\"notice\":{},\"view\":{},\"network\":{},\"practice\":{},\"intelligence_level\":{},\"intelligence_budget\":{},\"deployment_preview\":false,\"candidate_ordinal\":{},\"demo_display\":{},\"autoplay_levels\":{},\"autoplay_budget\":{},\"autoplay_steps\":{},\"autoplay_step_limit\":{},\"autoplay_step_limit_reached\":{},\"demo_finished\":{},\"demo_candidates\":{}}}",
+            "{{\"phase\":{},\"player\":{},\"setup_handoff\":{},\"placed\":{},\"unplaced\":{},\"can_automate\":{},\"next_piece\":{},\"deployment\":{},\"notice\":{},\"view\":{},\"network\":{},\"practice\":{},\"intelligence_level\":{},\"intelligence_budget\":{},\"deployment_preview\":false,\"candidate_ordinal\":{},\"demo_display\":{},\"autoplay_levels\":{},\"autoplay_budget\":{},\"autoplay_steps\":{},\"autoplay_step_limit\":{},\"autoplay_step_limit_reached\":{},\"demo_finished\":{},\"demo_candidates\":{},\"candidate_strategy\":{},\"demo_strategies\":{}}}",
             json_string(phase), json_string(player), setup_handoff, placed,
             unplaced, can_automate,
             next_piece.map(|piece| json_string(&format!("{piece:?}"))).unwrap_or_else(|| "null".into()),
@@ -778,6 +778,15 @@ impl WebGame {
                     "[{},{}]",
                     setup.ordinal(Player::White),
                     setup.ordinal(Player::Black)
+                )
+            ),
+            json_string(local_play::smart_strategy(self.smart_level, self.smart_ordinal).name()),
+            self.demo_setup.map_or_else(
+                || "null".into(),
+                |setup| format!(
+                    "[{},{}]",
+                    json_string(setup.strategy(Player::White).name()),
+                    json_string(setup.strategy(Player::Black).name())
                 )
             )
         )

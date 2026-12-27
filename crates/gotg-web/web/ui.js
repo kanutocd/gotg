@@ -207,7 +207,7 @@ function renderDemo(current) {
       <p>${status ? `${status.turn} agent to move` : result ? outcomeLabel(result) : current.demo_finished ? "Game finished." : "Demo stopped."}</p>
       <p>Steps · ${current.autoplay_steps} / ${current.autoplay_step_limit}</p>
       ${candidates
-        ? `${["White", "Black"].map((side, index) => `<p>${side} formation · candidate ${candidates[index] + 1}</p>
+        ? `${["White", "Black"].map((side, index) => `<p>${side} formation · candidate ${candidates[index] + 1} · ${escapeHtml(current.demo_strategies[index])}</p>
       <div class="controls">
         <button id="previous-${side}" ${candidates[index] === 0 ? "disabled" : ""}>Previous</button>
         <button id="next-${side}">Next</button>
@@ -376,7 +376,7 @@ function render() {
               <option value="128" ${current.intelligence_budget === 128 ? "selected" : ""}>Thorough</option>
             </select></label>
           </div>
-          <p>Candidate ${current.candidate_ordinal + 1}</p>
+          <p>Candidate ${current.candidate_ordinal + 1} · ${escapeHtml(current.candidate_strategy)}</p>
           <div class="controls">
             <button id="previous-smart" ${!controls.previousEnabled ? "disabled" : ""}>Previous</button>
             <button id="next-smart" ${!controls.nextEnabled ? "disabled" : ""}>Next</button>

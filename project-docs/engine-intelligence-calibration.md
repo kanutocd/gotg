@@ -201,3 +201,23 @@ The changes did not show a clear gain in strength: differences from the previous
 run go both ways. A trial that also turned defensive without being outnumbered
 left up to 14 of 200 games unfinished per pairing, so it was narrowed. Each tier
 uses a fixed seed here, so this run does not compare the strategies themselves.
+
+## 100-seed run with formation cover constraints
+
+The same command was run on top of revision `20a906f` after formations were
+constrained to keep flank cover and forward Spies and Privates. These results
+are the baseline for later changes.
+
+```text
+seeds per side order: 100; candidate budget: 32
+white,black,white_wins,black_wins,draws,step_limited,policy_errors
+Practice,Practice,114,86,0,0,0
+Practice,Standard,80,120,0,0,0
+Practice,Strong,79,121,0,0,0
+Standard,Practice,121,78,0,1,0
+Standard,Standard,108,92,0,0,0
+Standard,Strong,83,117,0,0,0
+Strong,Practice,143,57,0,0,0
+Strong,Standard,118,80,0,2,0
+Strong,Strong,93,104,0,3,0
+```

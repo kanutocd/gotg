@@ -68,6 +68,20 @@ pub enum DeploymentStrategy {
 }
 
 impl DeploymentStrategy {
+    /// The name shown to players.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::LinearAssault => "Linear Assault",
+            Self::Blitzkrieg => "Blitzkrieg",
+            Self::BanzaiCharge => "Banzai Charge",
+            Self::SlowMovingShield => "Slow-Moving Shield",
+            Self::RampagingBulls => "Rampaging Bulls",
+            Self::Strongholds => "Strongholds",
+            Self::ClusteredTaskForces => "Clustered Task Forces",
+            Self::DistributedDefense => "Distributed Defense",
+        }
+    }
+
     /// Every strategy, the basic four first.
     pub const ALL: [Self; 8] = [
         Self::LinearAssault,
@@ -276,5 +290,110 @@ pub(crate) fn formation<R: Rng + ?Sized>(
             source: PlacementSource::Generated,
         });
     }
+    close_gaps(player, &mut result);
+    keep_forward(player, &mut result, Piece::Spy, MIN_FORWARD_SPIES);
+    keep_forward(player, &mut result, Piece::Private, MIN_FORWARD_PRIVATES);
     (result, fit)
+}
+
+/// Longest run of empty home squares allowed within a row.
+const MAX_GAP: usize = 2;
+/// Pieces kept off the back row, whatever the strategy.
+const MIN_FORWARD_SPIES: usize = 1;
+const MIN_FORWARD_PRIVATES: usize = 3;
+
+/// The start of the first run of empty squares longer than [`MAX_GAP`].
+fn first_gap(player: Player, placements: &[CandidatePlacement]) -> Option<Position> {
+    let start_row = if player == Player::White { 0 } else { 5 };
+    (start_row..start_row + 3).find_map(|row| {
+        let mut run = 0;
+        (0..9).find_map(|col| {
+            let taken = placements
+                .iter()
+                .any(|placed| placed.position == Position { row, col });
+            run = if taken { 0 } else { run + 1 };
+            (run > MAX_GAP).then(|| Position { row, col: col - 1 })
+        })
+    })
+}
+
+/// Moves generated pieces into long gaps without opening new ones. Manual
+/// pieces and the Flag stay where they are.
+fn close_gaps(player: Player, placements: &mut [CandidatePlacement]) {
+    // Six squares are empty, so a few moves always suffice.
+    for _ in 0..6 {
+        let Some(target) = first_gap(player, placements) else {
+            return;
+        };
+        let movable = (0..placements.len()).find(|&index| {
+            let placed = &placements[index];
+            if placed.source != PlacementSource::Generated || placed.piece == Piece::Flag {
+                return false;
+            }
+            let mut trial = placements.to_vec();
+            trial[index].position = target;
+            gap_count(player, &trial) < gap_count(player, placements)
+        });
+        let Some(index) = movable else { return };
+        placements[index].position = target;
+    }
+}
+
+/// Empty squares beyond [`MAX_GAP`] in each run, summed over the home rows.
+fn gap_count(player: Player, placements: &[CandidatePlacement]) -> usize {
+    let start_row = if player == Player::White { 0 } else { 5 };
+    (start_row..start_row + 3)
+        .map(|row| {
+            let mut run = 0;
+            (0..9)
+                .filter(|&col| {
+                    let taken = placements
+                        .iter()
+                        .any(|placed| placed.position == Position { row, col });
+                    run = if taken { 0 } else { run + 1 };
+                    run > MAX_GAP
+                })
+                .count()
+        })
+        .sum()
+}
+
+/// Swaps back-row pieces of one rank with forward pieces until at least
+/// `wanted` of them are off the back row. Only generated pieces swap, so
+/// occupancy does not change.
+fn keep_forward(player: Player, placements: &mut [CandidatePlacement], rank: Piece, wanted: usize) {
+    let back_row = if player == Player::White { 0 } else { 7 };
+    loop {
+        let forward = placements
+            .iter()
+            .filter(|placed| placed.piece == rank && placed.position.row != back_row)
+            .count();
+        if forward >= wanted {
+            return;
+        }
+        let back = placements.iter().position(|placed| {
+            placed.piece == rank
+                && placed.position.row == back_row
+                && placed.source == PlacementSource::Generated
+        });
+        // Give up the least important forward piece first.
+        let front = (0..placements.len())
+            .filter(|&index| {
+                let placed = &placements[index];
+                placed.source == PlacementSource::Generated
+                    && placed.position.row != back_row
+                    && !matches!(placed.piece, Piece::Spy | Piece::Private | Piece::Flag)
+            })
+            .min_by_key(|&index| match PieceRole::of(placements[index].piece) {
+                PieceRole::Prober => 0,
+                PieceRole::Sweeper => 1,
+                _ => 2,
+            });
+        let (Some(back), Some(front)) = (back, front) else {
+            return;
+        };
+        let position = placements[back].position;
+        placements[back].position = placements[front].position;
+        placements[front].position = position;
+    }
 }

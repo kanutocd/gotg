@@ -296,8 +296,9 @@ impl GameApp {
                 self.selected = None;
                 self.sync_deployment_draft();
                 self.notice = format!(
-                    "Smart deployment {} applied to the editable draft. You can adjust it, reroll, or finalize.",
-                    self.smart_ordinal + 1
+                    "Smart deployment {} ({}) applied to the editable draft. You can adjust it, reroll, or finalize.",
+                    self.smart_ordinal + 1,
+                    local_play::smart_strategy(self.intelligence_level, self.smart_ordinal).name()
                 );
             }
             Err(SmartDeploymentError::Generate(error)) => {
@@ -1063,7 +1064,15 @@ impl eframe::App for GameApp {
                                     .deployment_draft
                                     .as_ref()
                                     .is_some_and(DeploymentDraft::can_automate);
-                                ui.label(format!("Candidate {}", self.smart_ordinal + 1));
+                                ui.label(format!(
+                                    "Candidate {} · {}",
+                                    self.smart_ordinal + 1,
+                                    local_play::smart_strategy(
+                                        self.intelligence_level,
+                                        self.smart_ordinal
+                                    )
+                                    .name()
+                                ));
                                 ui.horizontal(|ui| {
                                     if ui
                                         .add_enabled(
@@ -1348,7 +1357,11 @@ fn draw_autoplay_frame(app: &mut GameApp, ui: &mut egui::Ui, frame: DemoDisplayF
                 for player in [Player::White, Player::Black] {
                     ui.horizontal(|ui| {
                         let ordinal = demo_setup.ordinal(player);
-                        ui.label(format!("{player:?} formation {}", ordinal + 1));
+                        ui.label(format!(
+                            "{player:?} formation {} · {}",
+                            ordinal + 1,
+                            demo_setup.strategy(player).name()
+                        ));
                         if ui
                             .add_enabled(ordinal > 0, egui::Button::new("Previous"))
                             .clicked()

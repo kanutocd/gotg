@@ -1117,6 +1117,46 @@ mod tests {
     }
 
     #[test]
+    fn formations_keep_both_flanks_covered_and_screens_forward() {
+        for seed in 0..100 {
+            for level in [IntelligenceLevel::Practice, IntelligenceLevel::Strong] {
+                for (player, rows, back) in [(Player::White, 0..3, 0), (Player::Black, 5..8, 7)] {
+                    let candidate =
+                        PracticePolicy::with_level(seed, CandidateBudget::default(), level)
+                            .deployment_candidate(player, &[], seed)
+                            .expect("legal formation");
+                    let forward = |rank| {
+                        candidate
+                            .placements
+                            .iter()
+                            .filter(|placed| placed.piece == rank && placed.position.row != back)
+                            .count()
+                    };
+                    assert!(forward(Piece::Spy) >= 1, "seed {seed}");
+                    assert!(forward(Piece::Private) >= 3, "seed {seed}");
+                    for row in rows {
+                        let taken: String = (0..9)
+                            .map(|col| {
+                                let position = Position { row, col };
+                                let used = candidate
+                                    .placements
+                                    .iter()
+                                    .any(|placed| placed.position == position);
+                                if used {
+                                    'x'
+                                } else {
+                                    '.'
+                                }
+                            })
+                            .collect();
+                        assert!(!taken.contains("..."), "seed {seed} row {row}: {taken}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn linear_assault_leads_with_strong_pieces() {
         let candidate = PracticePolicy::new(7, CandidateBudget::default())
             .deployment_candidate(Player::White, &[], 0)
