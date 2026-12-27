@@ -76,6 +76,11 @@ challenging.
 Moving their own Flag to your back rank on that turn does not beat the waiting
 Flag.
 
+## Resignation
+
+Either player may resign at any time during a match, even when it is not their
+turn. The opponent wins.
+
 ## Draws
 
 A player may offer a draw. The game ends in a draw only if the other player
