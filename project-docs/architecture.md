@@ -127,7 +127,7 @@ The core API exposes `BoardState::pieces()` as arbiter-side data. Its callers mu
 
 The TUI, desktop, and browser apps build a local `PracticeMatch` through `gotg_client::local_play` with complete deployments validated by `GameRecorder`. A human receives their side's `PlayerView`; the agent receives only its side's view and public observations. Each side's action goes through the recorder.
 
-The autoplay flow uses `AutoplaySession`, which wraps `AutoplayMatch` with two independently seeded policies. Each policy receives only its side's `PlayerView` and public observations. `frame()` returns a rank-free `SpectatorFrame`; the local renderers call `demo_display_frame()` for a `DemoDisplayFrame` that includes both armies' ranks and piece positions. That display frame is local-only and must not enter protocol messages or policy inputs. The session stops at 500 steps; each client owns its play/pause/step timing and reports the limit with a presentation-limit message, not a game result.
+Before the demo starts, `DemoSetup` lets each side change its deployment candidate; all three apps then preview and start the same selection. The autoplay flow uses `AutoplaySession`, which wraps `AutoplayMatch` with two independently seeded policies. Each policy receives only its side's `PlayerView` and public observations. `frame()` returns a rank-free `SpectatorFrame`; the local renderers call `demo_display_frame()` for a `DemoDisplayFrame` that includes both armies' ranks and piece positions. That display frame is local-only and must not enter protocol messages or policy inputs. The session stops at 500 steps; each client owns its play/pause/step timing and reports the limit with a presentation-limit message, not a game result.
 
 ### Roles and strategies
 

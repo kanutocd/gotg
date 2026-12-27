@@ -7,8 +7,8 @@ use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
 use gotg_client::local_play::{
-    self, AutoplaySession, CandidateBudget, IntelligenceLevel, LocalMatchError, PracticeMatch,
-    SmartDeploymentError, AUTOPLAY_STEP_LIMIT,
+    self, AutoplaySession, CandidateBudget, DemoSetup, IntelligenceLevel, LocalMatchError,
+    PracticeMatch, SmartDeploymentError, AUTOPLAY_STEP_LIMIT,
 };
 use gotg_client::{
     is_legal_move_destination, ClientConfig, ClientSession, ClientStartupMode, ClientStatus,
@@ -66,6 +66,7 @@ struct App {
     candidate_budget: usize,
     smart_ordinal: u64,
     autoplay_running: bool,
+    demo_setup: Option<DemoSetup>,
 }
 
 #[derive(Clone, Copy)]
@@ -118,6 +119,7 @@ impl App {
             candidate_budget: 32,
             smart_ordinal: 0,
             autoplay_running: false,
+            demo_setup: None,
         }
     }
 
@@ -411,21 +413,25 @@ impl App {
             self.notice = "Choose a valid finite decision budget.".into();
             return;
         };
-        match AutoplaySession::start(
+        let demo_setup = DemoSetup::new(
             self.setup.first_player,
             [0xD3A0, 0xD3A1],
             [self.white_level, self.black_level],
             budget,
-        ) {
+        );
+        match demo_setup.session() {
             Ok(autoplay) => {
                 self.practice_settings = None;
                 self.practice = None;
                 self.session = None;
                 self.network = None;
                 self.autoplay = Some(autoplay);
+                self.demo_setup = Some(demo_setup);
                 self.autoplay_running = false;
                 self.screen = Screen::Demo;
-                self.notice = "Local two-agent demo ready. p play · s step · x stop.".into();
+                self.notice =
+                    "Choose both formations: w/W White, k/K Black (next/previous). Enter starts."
+                        .into();
             }
             Err(LocalMatchError::Deployment { player, error }) => {
                 self.notice = format!("Could not generate {player:?}'s deployment: {error}")
@@ -434,7 +440,50 @@ impl App {
         }
     }
 
+    fn change_demo_candidate(&mut self, change: fn(&mut DemoSetup, Player), player: Player) {
+        let Some(mut demo_setup) = self.demo_setup else {
+            return;
+        };
+        change(&mut demo_setup, player);
+        match demo_setup.session() {
+            Ok(autoplay) => {
+                self.autoplay = Some(autoplay);
+                self.demo_setup = Some(demo_setup);
+            }
+            Err(error) => self.notice = format!("Could not change the formation: {error}"),
+        }
+    }
+
     fn handle_demo(&mut self, key: KeyCode) {
+        if self.demo_setup.is_some() {
+            match key {
+                KeyCode::Char('w') => {
+                    self.change_demo_candidate(DemoSetup::next_candidate, Player::White)
+                }
+                KeyCode::Char('W') => {
+                    self.change_demo_candidate(DemoSetup::previous_candidate, Player::White)
+                }
+                KeyCode::Char('k') => {
+                    self.change_demo_candidate(DemoSetup::next_candidate, Player::Black)
+                }
+                KeyCode::Char('K') => {
+                    self.change_demo_candidate(DemoSetup::previous_candidate, Player::Black)
+                }
+                KeyCode::Enter => {
+                    self.demo_setup = None;
+                    self.autoplay_running = true;
+                    self.notice = "Demo playing. p pause · x stop.".into();
+                }
+                KeyCode::Char('x') => {
+                    self.demo_setup = None;
+                    self.autoplay = None;
+                    self.screen = Screen::FirstTurn;
+                    self.notice = "Demo stopped.".into();
+                }
+                _ => {}
+            }
+            return;
+        }
         match key {
             KeyCode::Char('p') => {
                 let finished = self.autoplay.as_ref().is_some_and(|autoplay| {
@@ -468,6 +517,9 @@ impl App {
     }
 
     fn autoplay_step(&mut self) {
+        if self.demo_setup.is_some() {
+            return;
+        }
         let Some(autoplay) = self.autoplay.as_mut() else {
             return;
         };
@@ -1086,7 +1138,7 @@ fn draw(frame: &mut Frame<'_>, app: &App) {
 }
 
 fn draw_choice(frame: &mut Frame<'_>, app: &App, area: ratatui::layout::Rect) {
-    let text = format!("Choose first turn\n\n   ◀  {:?}  ▶\n\nHot-seat: Enter\nPractice against intelligence: i\nWatch two agents: a\nCreate network room: n\nJoin room: set GOTG_ROOM_CODE, then j\nServer URL: GOTG_SERVER (default http://127.0.0.1:3000)\n\n{}", app.setup.first_player, app.notice);
+    let text = format!("First move (every new match)\n\n   ◀  {:?}  ▶\n\nHot-seat: Enter\nPractice against intelligence: i\nWatch two agents: a\nCreate network room: n\nJoin room: set GOTG_ROOM_CODE, then j\nServer URL: GOTG_SERVER (default http://127.0.0.1:3000)\n\n{}", app.setup.first_player, app.notice);
     frame.render_widget(
         Paragraph::new(text)
             .block(Block::default().title("Setup").borders(Borders::ALL))
@@ -1207,7 +1259,16 @@ fn draw_demo(frame: &mut Frame<'_>, app: &App, area: ratatui::layout::Rect) {
             format!("Last move: {actor} · {challenge}")
         },
     );
-    let playback = if app.autoplay_running {
+    let formations = app.demo_setup.map(|setup| {
+        format!(
+            "White formation {} (w/W)\nBlack formation {} (k/K)\nEnter start · x back",
+            setup.ordinal(Player::White) + 1,
+            setup.ordinal(Player::Black) + 1
+        )
+    });
+    let playback = if let Some(formations) = formations.as_deref() {
+        formations
+    } else if app.autoplay_running {
         "p pause · x stop"
     } else {
         "p play · s step · x stop"
@@ -1774,6 +1835,13 @@ mod tests {
             .iter()
             .any(|piece| piece.owner == Player::Black && piece.rank == Piece::Flag));
 
+        first.handle(KeyCode::Char('s'));
+        assert_eq!(first.autoplay.as_ref().map(AutoplaySession::steps), Some(0));
+        for app in [&mut first, &mut second] {
+            // Enter starts the game playing; pause it to step by hand.
+            app.handle(KeyCode::Enter);
+            app.handle(KeyCode::Char('p'));
+        }
         first.handle(KeyCode::Char('s'));
         second.handle(KeyCode::Char('s'));
         assert_eq!(first.autoplay.as_ref().map(AutoplaySession::steps), Some(1));

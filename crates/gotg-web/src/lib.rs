@@ -16,8 +16,8 @@
 //! deliver server events with `receive_server`. The server remains authoritative.
 
 use gotg_client::local_play::{
-    self, AutoplaySession, CandidateBudget, IntelligenceLevel, LocalMatchError, PracticeMatch,
-    SmartDeploymentError, AUTOPLAY_STEP_LIMIT,
+    self, AutoplaySession, CandidateBudget, DemoSetup, IntelligenceLevel, LocalMatchError,
+    PracticeMatch, SmartDeploymentError, AUTOPLAY_STEP_LIMIT,
 };
 use gotg_client::{
     is_legal_move_destination, ClientSession, ClientStatus, DeploymentDraft, DeploymentDraftError,
@@ -60,6 +60,7 @@ pub struct WebGame {
     smart_level: IntelligenceLevel,
     smart_budget: CandidateBudget,
     autoplay: Option<AutoplaySession>,
+    demo_setup: Option<DemoSetup>,
     autoplay_levels: Option<[IntelligenceLevel; 2]>,
     autoplay_budget: Option<CandidateBudget>,
     autoplay_step_limit_reached: bool,
@@ -92,6 +93,7 @@ impl WebGame {
             smart_level: IntelligenceLevel::Practice,
             smart_budget: CandidateBudget::default(),
             autoplay: None,
+            demo_setup: None,
             autoplay_levels: None,
             autoplay_budget: None,
             autoplay_step_limit_reached: false,
@@ -226,12 +228,13 @@ impl WebGame {
             self.notice = "Choose valid intelligence levels and a finite decision budget.".into();
             return;
         };
-        match AutoplaySession::start(
+        let demo_setup = DemoSetup::new(
             parse_player(first_player),
             [0xD3A0, 0xD3A1],
             [white_level, black_level],
             budget,
-        ) {
+        );
+        match demo_setup.session() {
             Ok(autoplay) => {
                 self.setup.deployments = [Vec::with_capacity(21), Vec::with_capacity(21)];
                 self.session = None;
@@ -243,11 +246,12 @@ impl WebGame {
                 self.deployment_draft = None;
                 self.smart_ordinal = 0;
                 self.autoplay = Some(autoplay);
+                self.demo_setup = Some(demo_setup);
                 self.autoplay_levels = Some([white_level, black_level]);
                 self.autoplay_budget = Some(budget);
                 self.autoplay_step_limit_reached = false;
                 self.screen = Screen::Demo;
-                self.notice = "Two-agent demo ready. Step once or start autoplay.".into();
+                self.notice = "Choose both formations, then start the demo.".into();
             }
             Err(LocalMatchError::Deployment { player, error }) => {
                 self.notice = format!("Could not generate {player:?}'s demo formation: {error}")
@@ -258,6 +262,10 @@ impl WebGame {
 
     /// Advances one accepted agent turn, stopping at the presentation cap.
     pub fn autoplay_step(&mut self) {
+        if self.demo_setup.is_some() {
+            self.notice = "Start the demo before playing.".into();
+            return;
+        }
         if self.screen != Screen::Demo {
             self.notice = "The two-agent demo is not active.".into();
             return;
@@ -281,6 +289,23 @@ impl WebGame {
                 }
             }
             Some(Err(error)) => self.notice = format!("Demo stopped: {error}"),
+        }
+    }
+
+    /// Shows the next deployment candidate for `side` before the demo starts.
+    pub fn demo_next_candidate(&mut self, side: &str) {
+        self.change_demo_candidate(side, DemoSetup::next_candidate);
+    }
+
+    /// Shows the previous deployment candidate for `side` before the demo starts.
+    pub fn demo_previous_candidate(&mut self, side: &str) {
+        self.change_demo_candidate(side, DemoSetup::previous_candidate);
+    }
+
+    /// Locks in both formations so the agents can play.
+    pub fn start_demo(&mut self) {
+        if self.demo_setup.take().is_some() {
+            self.notice = "Demo started.".into();
         }
     }
 
@@ -733,7 +758,7 @@ impl WebGame {
             )
         });
         format!(
-            "{{\"phase\":{},\"player\":{},\"setup_handoff\":{},\"placed\":{},\"unplaced\":{},\"can_automate\":{},\"next_piece\":{},\"deployment\":{},\"notice\":{},\"view\":{},\"network\":{},\"practice\":{},\"intelligence_level\":{},\"intelligence_budget\":{},\"deployment_preview\":false,\"candidate_ordinal\":{},\"demo_display\":{},\"autoplay_levels\":{},\"autoplay_budget\":{},\"autoplay_steps\":{},\"autoplay_step_limit\":{},\"autoplay_step_limit_reached\":{},\"demo_finished\":{}}}",
+            "{{\"phase\":{},\"player\":{},\"setup_handoff\":{},\"placed\":{},\"unplaced\":{},\"can_automate\":{},\"next_piece\":{},\"deployment\":{},\"notice\":{},\"view\":{},\"network\":{},\"practice\":{},\"intelligence_level\":{},\"intelligence_budget\":{},\"deployment_preview\":false,\"candidate_ordinal\":{},\"demo_display\":{},\"autoplay_levels\":{},\"autoplay_budget\":{},\"autoplay_steps\":{},\"autoplay_step_limit\":{},\"autoplay_step_limit_reached\":{},\"demo_finished\":{},\"demo_candidates\":{}}}",
             json_string(phase), json_string(player), setup_handoff, placed,
             unplaced, can_automate,
             next_piece.map(|piece| json_string(&format!("{piece:?}"))).unwrap_or_else(|| "null".into()),
@@ -746,7 +771,15 @@ impl WebGame {
             self.autoplay.as_ref().map_or(0, AutoplaySession::steps),
             AUTOPLAY_STEP_LIMIT,
             self.autoplay_step_limit_reached,
-            demo_finished
+            demo_finished,
+            self.demo_setup.map_or_else(
+                || "null".into(),
+                |setup| format!(
+                    "[{},{}]",
+                    setup.ordinal(Player::White),
+                    setup.ordinal(Player::Black)
+                )
+            )
         )
     }
 
@@ -841,8 +874,24 @@ fn validate_public_history(history: &PublicGameHistory) -> Result<(), String> {
 }
 
 impl WebGame {
+    fn change_demo_candidate(&mut self, side: &str, change: fn(&mut DemoSetup, Player)) {
+        let Some(mut demo_setup) = self.demo_setup else {
+            self.notice = "Formations can only change before the demo starts.".into();
+            return;
+        };
+        change(&mut demo_setup, parse_player(side));
+        match demo_setup.session() {
+            Ok(autoplay) => {
+                self.autoplay = Some(autoplay);
+                self.demo_setup = Some(demo_setup);
+            }
+            Err(error) => self.notice = format!("Could not change the formation: {error}"),
+        }
+    }
+
     fn reset_autoplay(&mut self) {
         self.autoplay = None;
+        self.demo_setup = None;
         self.autoplay_levels = None;
         self.autoplay_budget = None;
         self.autoplay_step_limit_reached = false;
@@ -1309,7 +1358,9 @@ mod tests {
         let mut first = WebGame::new();
         let mut second = WebGame::new();
         first.start_autoplay("black", "standard", "strong", 32);
+        first.start_demo();
         second.start_autoplay("black", "standard", "strong", 32);
+        second.start_demo();
 
         let initial: serde_json::Value =
             serde_json::from_str(&first.state_json()).expect("valid demo state");
@@ -1361,6 +1412,7 @@ mod tests {
     fn browser_autoplay_step_cap_is_not_a_game_result_and_stop_returns_to_setup() {
         let mut game = WebGame::new();
         game.start_autoplay("white", "practice", "practice", 1);
+        game.start_demo();
         game.autoplay = game.autoplay.take().map(|demo| demo.with_step_limit(0));
         let before = game.demo_display_json();
         game.autoplay_step();

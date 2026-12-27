@@ -7,6 +7,8 @@ This file records released behavior and meaningful changes prepared for the next
 - AI pieces are classified by combatant role (`PieceRole`), and automated deployment builds formations from named opening strategies (`DeploymentStrategy`). Practice uses Linear Assault; Standard and Strong move to another strategy on each reroll.
 - Standard and Strong stop advancing into the enemy half once both of their four- and five-star Generals are gone and they are outnumbered.
 - The practice opponent now draws a new seed for each match, so its formation and moves vary. `start_practice_seeded` reproduces a match.
+- The two-agent demo now lets you choose a deployment candidate for White and for Black before starting the game, in the TUI, desktop, and browser apps.
+- The browser and desktop setup screens show "First move" as a setting for every new match, not only hot-seat.
 
 ## `0.3.1`
 

@@ -107,7 +107,7 @@ pub fn start_practice_seeded(
     budget: CandidateBudget,
     seed: u64,
 ) -> Result<PracticeMatch, LocalMatchError> {
-    let agent = agent_army(human.opponent(), seed, level, budget)?;
+    let agent = agent_army(human.opponent(), seed, level, budget, 0)?;
     let human_army = placed(human, human_deployment.iter().cloned());
     let (white, black) = match human {
         Player::White => (human_army, agent),
@@ -118,6 +118,85 @@ pub fn start_practice_seeded(
     )?)
 }
 
+/// The two-agent demo before it starts: each side's deployment candidate can
+/// be changed independently.
+#[derive(Clone, Copy, Debug)]
+pub struct DemoSetup {
+    first: Player,
+    seeds: [u64; 2],
+    levels: [IntelligenceLevel; 2],
+    budget: CandidateBudget,
+    ordinals: [u64; 2],
+}
+
+impl DemoSetup {
+    /// Both sides begin at their first candidate. Arrays are ordered White,
+    /// then Black.
+    pub fn new(
+        first: Player,
+        seeds: [u64; 2],
+        levels: [IntelligenceLevel; 2],
+        budget: CandidateBudget,
+    ) -> Self {
+        Self {
+            first,
+            seeds,
+            levels,
+            budget,
+            ordinals: [0; 2],
+        }
+    }
+
+    /// The candidate number for `player`, counting from zero.
+    pub fn ordinal(&self, player: Player) -> u64 {
+        self.ordinals[side(player)]
+    }
+
+    /// Moves `player` to the next deployment candidate.
+    pub fn next_candidate(&mut self, player: Player) {
+        let ordinal = &mut self.ordinals[side(player)];
+        *ordinal = ordinal.saturating_add(1);
+    }
+
+    /// Moves `player` back one candidate, stopping at the first.
+    pub fn previous_candidate(&mut self, player: Player) {
+        let ordinal = &mut self.ordinals[side(player)];
+        *ordinal = ordinal.saturating_sub(1);
+    }
+
+    /// An unplayed session with the selected deployments, for preview or play.
+    pub fn session(&self) -> Result<AutoplaySession, LocalMatchError> {
+        let army = |player: Player| {
+            let index = side(player);
+            agent_army(
+                player,
+                self.seeds[index],
+                self.levels[index],
+                self.budget,
+                self.ordinals[index],
+            )
+        };
+        let game = AutoplayMatch::new_with_levels(
+            army(Player::White)?,
+            army(Player::Black)?,
+            self.first,
+            self.seeds[0],
+            self.seeds[1],
+            self.budget,
+            self.levels,
+        )?;
+        Ok(AutoplaySession {
+            game,
+            steps: 0,
+            step_limit: AUTOPLAY_STEP_LIMIT,
+        })
+    }
+}
+
+fn side(player: Player) -> usize {
+    usize::from(player == Player::Black)
+}
+
 /// A local two-agent demo that stops advancing at its step limit.
 pub struct AutoplaySession {
     game: AutoplayMatch,
@@ -126,23 +205,15 @@ pub struct AutoplaySession {
 }
 
 impl AutoplaySession {
-    /// Deploys both agents. Arrays are ordered White, then Black.
+    /// Deploys both agents with their first candidates. Arrays are ordered
+    /// White, then Black.
     pub fn start(
         first: Player,
         seeds: [u64; 2],
         levels: [IntelligenceLevel; 2],
         budget: CandidateBudget,
     ) -> Result<Self, LocalMatchError> {
-        let white = agent_army(Player::White, seeds[0], levels[0], budget)?;
-        let black = agent_army(Player::Black, seeds[1], levels[1], budget)?;
-        let game = AutoplayMatch::new_with_levels(
-            white, black, first, seeds[0], seeds[1], budget, levels,
-        )?;
-        Ok(Self {
-            game,
-            steps: 0,
-            step_limit: AUTOPLAY_STEP_LIMIT,
-        })
+        DemoSetup::new(first, seeds, levels, budget).session()
     }
 
     /// Lowers the step limit, for a shorter demo or a test.
@@ -184,9 +255,10 @@ fn agent_army(
     seed: u64,
     level: IntelligenceLevel,
     budget: CandidateBudget,
+    ordinal: u64,
 ) -> Result<Vec<PlacedPiece>, LocalMatchError> {
     let candidate = PracticePolicy::with_level(seed, budget, level)
-        .deployment_candidate(player, &[], 0)
+        .deployment_candidate(player, &[], ordinal)
         .map_err(|error| LocalMatchError::Deployment { player, error })?;
     Ok(placed(
         player,
@@ -279,6 +351,40 @@ mod tests {
         assert_eq!(opponent_squares(1), opponent_squares(1));
         let first = opponent_squares(1);
         assert!((2..10).any(|seed| opponent_squares(seed) != first));
+    }
+
+    #[test]
+    fn demo_candidates_change_one_side_at_a_time() {
+        let mut setup = DemoSetup::new(
+            Player::Black,
+            [1, 2],
+            [IntelligenceLevel::Standard; 2],
+            budget(),
+        );
+        let frame = |setup: &DemoSetup| setup.session().expect("demo builds").demo_display_frame();
+        let squares = |setup: &DemoSetup, player| {
+            let mut pieces: Vec<_> = frame(setup)
+                .pieces
+                .iter()
+                .filter(|piece| piece.owner == player)
+                .map(|piece| (piece.position.row, piece.position.col, piece.rank))
+                .collect();
+            pieces.sort_by_key(|(row, col, _)| (*row, *col));
+            pieces
+        };
+        let (white, black) = (
+            squares(&setup, Player::White),
+            squares(&setup, Player::Black),
+        );
+
+        setup.previous_candidate(Player::White);
+        assert_eq!(setup.ordinal(Player::White), 0);
+        setup.next_candidate(Player::White);
+        assert_ne!(squares(&setup, Player::White), white);
+        assert_eq!(squares(&setup, Player::Black), black);
+
+        setup.previous_candidate(Player::White);
+        assert_eq!(squares(&setup, Player::White), white);
     }
 
     #[test]

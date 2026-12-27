@@ -1,8 +1,8 @@
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
 use gotg_assets::piece_svg;
 use gotg_client::local_play::{
-    self, AutoplaySession, CandidateBudget, DemoDisplayFrame, IntelligenceLevel, MatchError,
-    PracticeMatch, SmartDeploymentError, AUTOPLAY_STEP_LIMIT,
+    self, AutoplaySession, CandidateBudget, DemoDisplayFrame, DemoSetup, IntelligenceLevel,
+    MatchError, PracticeMatch, SmartDeploymentError, AUTOPLAY_STEP_LIMIT,
 };
 use gotg_client::{
     is_legal_move_destination, ClientConfig, ClientSession, ClientStartupMode, ClientStatus,
@@ -84,6 +84,7 @@ struct GameApp {
     local_practice: Option<PracticeMatch>,
     autoplay: Option<AutoplaySession>,
     autoplay_running: bool,
+    demo_setup: Option<DemoSetup>,
     autoplay_last_step: Option<Instant>,
     autoplay_notice: String,
 }
@@ -134,6 +135,7 @@ impl GameApp {
             local_practice: None,
             autoplay: None,
             autoplay_running: false,
+            demo_setup: None,
             autoplay_last_step: None,
             autoplay_notice: String::new(),
         }
@@ -313,18 +315,21 @@ impl GameApp {
     }
 
     fn start_autoplay(&mut self) {
-        match AutoplaySession::start(
+        let demo_setup = DemoSetup::new(
             self.setup.first_player,
             [101, 202],
             [self.intelligence_level; 2],
             CandidateBudget::default(),
-        ) {
+        );
+        match demo_setup.session() {
             Ok(game) => {
                 self.autoplay = Some(game);
+                self.demo_setup = Some(demo_setup);
                 self.autoplay_running = false;
+                self.autoplay_notice.clear();
                 self.local_mode = LocalMode::Demo;
                 self.screen = Screen::Playing;
-                self.notice = "Agent demo ready. Step once or start autoplay.".into();
+                self.notice = "Choose both formations, then start the game.".into();
             }
             Err(local_play::LocalMatchError::Deployment { .. }) => {
                 self.notice = "Could not generate demo formations.".into()
@@ -333,7 +338,24 @@ impl GameApp {
         }
     }
 
+    fn change_demo_candidate(&mut self, change: impl FnOnce(&mut DemoSetup)) {
+        let Some(mut demo_setup) = self.demo_setup else {
+            return;
+        };
+        change(&mut demo_setup);
+        match demo_setup.session() {
+            Ok(game) => {
+                self.autoplay = Some(game);
+                self.demo_setup = Some(demo_setup);
+            }
+            Err(error) => self.autoplay_notice = format!("Could not change the formation: {error}"),
+        }
+    }
+
     fn autoplay_step(&mut self) {
+        if self.demo_setup.is_some() {
+            return;
+        }
         let Some(game) = self.autoplay.as_mut() else {
             return;
         };
@@ -787,7 +809,7 @@ impl eframe::App for GameApp {
                     Screen::FirstTurn => {
                         ui.label("Choose local hot-seat or a server-hosted match.");
                         ui.horizontal(|ui| {
-                            ui.label("First move");
+                            ui.label("First move (every new match)");
                             egui::ComboBox::from_id_salt("first-player")
                                 .selected_text(format!("{:?}", self.setup.first_player))
                                 .show_ui(ui, |ui| {
@@ -803,6 +825,7 @@ impl eframe::App for GameApp {
                                     );
                                 });
                         });
+                        ui.separator();
                         if ui.button("Begin local hot-seat").clicked() {
                             self.local_mode = LocalMode::HotSeat;
                             self.setup.deployments = [Vec::with_capacity(21), Vec::with_capacity(21)];
@@ -1321,27 +1344,59 @@ fn draw_autoplay_frame(app: &mut GameApp, ui: &mut egui::Ui, frame: DemoDisplayF
             if let ViewGameState::InProgress { turn, .. } = frame.state {
                 ui.label(format!("{turn:?} agent to move"));
             }
-            ui.horizontal(|ui| {
-                if app.autoplay_running {
-                    if ui.button("Pause").clicked() {
-                        app.autoplay_running = false;
+            if let Some(demo_setup) = app.demo_setup {
+                for player in [Player::White, Player::Black] {
+                    ui.horizontal(|ui| {
+                        let ordinal = demo_setup.ordinal(player);
+                        ui.label(format!("{player:?} formation {}", ordinal + 1));
+                        if ui
+                            .add_enabled(ordinal > 0, egui::Button::new("Previous"))
+                            .clicked()
+                        {
+                            app.change_demo_candidate(|demo| demo.previous_candidate(player));
+                        }
+                        if ui.button("Next").clicked() {
+                            app.change_demo_candidate(|demo| demo.next_candidate(player));
+                        }
+                    });
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("Start game").clicked() {
+                        app.demo_setup = None;
+                        app.autoplay_running = true;
+                        app.autoplay_last_step = None;
+                        ui.ctx().request_repaint();
                     }
-                    ui.label("Step is available while paused.");
-                } else if ui.button("Play").clicked() {
-                    app.autoplay_running = true;
-                    app.autoplay_last_step = None;
-                    ui.ctx().request_repaint();
-                }
-                if !app.autoplay_running && ui.button("Step").clicked() {
-                    app.autoplay_step();
-                }
-                if ui.button("Stop demo").clicked() {
-                    app.autoplay_running = false;
-                    app.autoplay = None;
-                    app.local_mode = LocalMode::HotSeat;
-                    app.screen = Screen::FirstTurn;
-                }
-            });
+                    if ui.button("Back").clicked() {
+                        app.demo_setup = None;
+                        app.autoplay = None;
+                        app.local_mode = LocalMode::HotSeat;
+                        app.screen = Screen::FirstTurn;
+                    }
+                });
+            } else {
+                ui.horizontal(|ui| {
+                    if app.autoplay_running {
+                        if ui.button("Pause").clicked() {
+                            app.autoplay_running = false;
+                        }
+                        ui.label("Step is available while paused.");
+                    } else if ui.button("Play").clicked() {
+                        app.autoplay_running = true;
+                        app.autoplay_last_step = None;
+                        ui.ctx().request_repaint();
+                    }
+                    if !app.autoplay_running && ui.button("Step").clicked() {
+                        app.autoplay_step();
+                    }
+                    if ui.button("Stop demo").clicked() {
+                        app.autoplay_running = false;
+                        app.autoplay = None;
+                        app.local_mode = LocalMode::HotSeat;
+                        app.screen = Screen::FirstTurn;
+                    }
+                });
+            }
             if let Some(transition) = frame.last_transition {
                 if let Some(challenge) = transition.challenge {
                     ui.label(format!("Public challenge result: {challenge:?}"));

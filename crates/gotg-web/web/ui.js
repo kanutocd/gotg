@@ -191,6 +191,7 @@ function renderDemo(current) {
   }
   const status = frame.state.InProgress;
   const result = frame.state.Finished;
+  const candidates = current.demo_candidates;
   const canAdvance = !current.demo_finished && !current.autoplay_step_limit_reached;
   const transition = frame.last_transition;
   const actor = transition?.action?.Move?.player ?? "Agent";
@@ -205,20 +206,35 @@ function renderDemo(current) {
       <p>White · ${escapeHtml(current.autoplay_levels?.[0] ?? "unknown")}<br/>Black · ${escapeHtml(current.autoplay_levels?.[1] ?? "unknown")}<br/>Decision budget · ${current.autoplay_budget}</p>
       <p>${status ? `${status.turn} agent to move` : result ? outcomeLabel(result) : current.demo_finished ? "Game finished." : "Demo stopped."}</p>
       <p>Steps · ${current.autoplay_steps} / ${current.autoplay_step_limit}</p>
+      ${candidates
+        ? `${["White", "Black"].map((side, index) => `<p>${side} formation · candidate ${candidates[index] + 1}</p>
       <div class="controls">
+        <button id="previous-${side}" ${candidates[index] === 0 ? "disabled" : ""}>Previous</button>
+        <button id="next-${side}">Next</button>
+      </div>`).join("")}
+      <div class="controls">
+        <button class="primary" id="begin-demo">Start game</button>
+        <button id="stop-demo">Back to setup</button>
+      </div>`
+        : `<div class="controls">
         ${autoplayTimer === null
           ? `<button class="primary" id="play-demo" ${canAdvance ? "" : "disabled"}>Play</button>`
           : '<button class="primary" id="pause-demo">Pause</button>'}
         <button id="step-demo" ${autoplayTimer !== null || !canAdvance ? "disabled" : ""}>Step</button>
         <button id="stop-demo">Stop demo</button>
-      </div>
+      </div>`}
       <p class="notice" role="status">${escapeHtml(current.notice)}</p>
       <p>${escapeHtml(eventText)}</p>
     </aside>
   </section>`;
   app.querySelector("#play-demo")?.addEventListener("click", () => { startAutoplayTimer(); render(); });
   app.querySelector("#pause-demo")?.addEventListener("click", () => { stopAutoplayTimer(); render(); });
-  app.querySelector("#step-demo").addEventListener("click", () => { game.autoplay_step(); render(); });
+  app.querySelector("#step-demo")?.addEventListener("click", () => { game.autoplay_step(); render(); });
+  app.querySelector("#begin-demo")?.addEventListener("click", () => { game.start_demo(); startAutoplayTimer(); render(); });
+  for (const side of ["White", "Black"]) {
+    app.querySelector(`#previous-${side}`)?.addEventListener("click", () => { game.demo_previous_candidate(side); render(); });
+    app.querySelector(`#next-${side}`)?.addEventListener("click", () => { game.demo_next_candidate(side); render(); });
+  }
   app.querySelector("#stop-demo").addEventListener("click", () => { stopAutoplayTimer(); game.stop_autoplay(); render(); });
 }
 function outcomeLabel(reason) {
@@ -291,7 +307,7 @@ function render() {
   app.setAttribute("aria-busy", "false");
   if (showingMatchLibrary) { renderMatchLibrary(); return; }
   if (current.phase === "setup") {
-    app.innerHTML = `<section class="setup"><h2>Set up a match</h2><p>Choose hot-seat play, local practice against intelligence, a two-agent demo, or a server-hosted room.</p><div class="controls"><label>First move<select id="first-player"><option>White</option><option>Black</option></select></label><button class="primary" id="start">Local hot-seat</button></div><hr/><h3>Practice against intelligence</h3><div class="controls"><label>Play as<select id="practice-side"><option>White</option><option>Black</option></select></label><label>Intelligence level<select id="practice-level"><option value="practice">Practice</option><option value="standard">Standard</option><option value="strong">Strong</option></select></label><label>Decision budget<select id="practice-budget"><option value="1">Quick (1)</option><option value="32" selected>Balanced (32)</option><option value="128">Thorough (128)</option></select></label><button class="primary" id="start-practice">Start practice</button></div><hr/><h3>Watch two agents play</h3><p>Both armies and their ranks are visible in this local demo.</p><div class="controls"><label>White intelligence<select id="demo-white-level"><option value="practice">Practice</option><option value="standard">Standard</option><option value="strong">Strong</option></select></label><label>Black intelligence<select id="demo-black-level"><option value="practice">Practice</option><option value="standard">Standard</option><option value="strong">Strong</option></select></label><label>Decision budget<select id="demo-budget"><option value="1">Quick (1)</option><option value="32" selected>Balanced (32)</option><option value="128">Thorough (128)</option></select></label><button class="primary" id="start-demo">Start demo</button></div><hr/><h3>Network match</h3><div class="controls"><label>Server URL<input id="server-url" type="url" value="${escapeHtml(new URLSearchParams(window.location.search).get("server") ?? window.location.origin)}"/></label><button id="create-room">Create room</button></div><div class="controls"><label>Room code<input id="room-code" value="${escapeHtml(roomCode)}"/></label><button id="join-room">Join room</button></div><hr/><button id="show-match-library">Completed matches</button></section>`;
+    app.innerHTML = `<section class="setup"><h2>Set up a match</h2><p>Choose hot-seat play, local practice against intelligence, a two-agent demo, or a server-hosted room.</p><div class="controls"><label>First move (every new match)<select id="first-player"><option>White</option><option>Black</option></select></label></div><hr/><h3>Local hot-seat</h3><div class="controls"><button class="primary" id="start">Local hot-seat</button></div><hr/><h3>Practice against intelligence</h3><div class="controls"><label>Play as<select id="practice-side"><option>White</option><option>Black</option></select></label><label>Intelligence level<select id="practice-level"><option value="practice">Practice</option><option value="standard">Standard</option><option value="strong">Strong</option></select></label><label>Decision budget<select id="practice-budget"><option value="1">Quick (1)</option><option value="32" selected>Balanced (32)</option><option value="128">Thorough (128)</option></select></label><button class="primary" id="start-practice">Start practice</button></div><hr/><h3>Watch two agents play</h3><p>Both armies and their ranks are visible in this local demo.</p><div class="controls"><label>White intelligence<select id="demo-white-level"><option value="practice">Practice</option><option value="standard">Standard</option><option value="strong">Strong</option></select></label><label>Black intelligence<select id="demo-black-level"><option value="practice">Practice</option><option value="standard">Standard</option><option value="strong">Strong</option></select></label><label>Decision budget<select id="demo-budget"><option value="1">Quick (1)</option><option value="32" selected>Balanced (32)</option><option value="128">Thorough (128)</option></select></label><button class="primary" id="start-demo">Start demo</button></div><hr/><h3>Network match</h3><div class="controls"><label>Server URL<input id="server-url" type="url" value="${escapeHtml(new URLSearchParams(window.location.search).get("server") ?? window.location.origin)}"/></label><button id="create-room">Create room</button></div><div class="controls"><label>Room code<input id="room-code" value="${escapeHtml(roomCode)}"/></label><button id="join-room">Join room</button></div><hr/><button id="show-match-library">Completed matches</button></section>`;
     const requestedFirst = new URLSearchParams(window.location.search).get("first_player");
     if (requestedFirst?.toLowerCase() === "black") app.querySelector("#first-player").value = "Black";
     app.querySelector("#start").addEventListener("click", () => { game.start(app.querySelector("#first-player").value); render(); });
