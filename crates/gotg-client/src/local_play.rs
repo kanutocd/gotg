@@ -18,7 +18,6 @@ pub use gotg_intelligence::{
 /// Maximum agent turns a demo plays. This is a presentation limit, not a rule.
 pub const AUTOPLAY_STEP_LIMIT: usize = 500;
 
-const PRACTICE_AGENT_SEED: u64 = 0xA17E;
 const SMART_DEPLOYMENT_SEED: u64 = 0x51A1;
 
 /// Why Smart completion of a draft failed. The draft is left unchanged.
@@ -79,7 +78,8 @@ pub fn apply_smart_completion(
     Ok(candidate.ordinal)
 }
 
-/// Starts a human-versus-intelligence match from the human's deployment.
+/// Starts a human-versus-intelligence match from the human's deployment, with
+/// a fresh random seed so the opponent varies from match to match.
 pub fn start_practice(
     human: Player,
     human_deployment: &[DeploymentPiece],
@@ -87,20 +87,34 @@ pub fn start_practice(
     level: IntelligenceLevel,
     budget: CandidateBudget,
 ) -> Result<PracticeMatch, LocalMatchError> {
-    let agent = agent_army(human.opponent(), PRACTICE_AGENT_SEED, level, budget)?;
+    start_practice_seeded(
+        human,
+        human_deployment,
+        first,
+        level,
+        budget,
+        rand::random(),
+    )
+}
+
+/// Like [`start_practice`], but the opponent's formation and move choices are
+/// reproducible from `seed`.
+pub fn start_practice_seeded(
+    human: Player,
+    human_deployment: &[DeploymentPiece],
+    first: Player,
+    level: IntelligenceLevel,
+    budget: CandidateBudget,
+    seed: u64,
+) -> Result<PracticeMatch, LocalMatchError> {
+    let agent = agent_army(human.opponent(), seed, level, budget)?;
     let human_army = placed(human, human_deployment.iter().cloned());
     let (white, black) = match human {
         Player::White => (human_army, agent),
         Player::Black => (agent, human_army),
     };
     Ok(PracticeMatch::new_with_level(
-        white,
-        black,
-        first,
-        human,
-        PRACTICE_AGENT_SEED,
-        budget,
-        level,
+        white, black, first, human, seed, budget, level,
     )?)
 }
 
@@ -234,6 +248,37 @@ mod tests {
             .expect("practice starts");
             assert_eq!(practice.human_view().viewer, human);
         }
+    }
+
+    #[test]
+    fn practice_seed_reproduces_and_varies_the_opponent() {
+        let mut draft = DeploymentDraft::new(Player::White);
+        apply_smart_completion(&mut draft, IntelligenceLevel::Practice, budget(), 0)
+            .expect("candidate applies");
+        let opponent_squares = |seed| {
+            let practice = start_practice_seeded(
+                Player::White,
+                draft.pieces(),
+                Player::White,
+                IntelligenceLevel::Standard,
+                budget(),
+                seed,
+            )
+            .expect("practice starts");
+            let mut squares: Vec<_> = practice
+                .human_view()
+                .pieces
+                .iter()
+                .filter(|piece| piece.owner == Player::Black)
+                .map(|piece| (piece.position.row, piece.position.col))
+                .collect();
+            squares.sort_unstable();
+            squares
+        };
+
+        assert_eq!(opponent_squares(1), opponent_squares(1));
+        let first = opponent_squares(1);
+        assert!((2..10).any(|seed| opponent_squares(seed) != first));
     }
 
     #[test]
