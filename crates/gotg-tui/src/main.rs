@@ -1120,7 +1120,7 @@ fn draw(frame: &mut Frame<'_>, app: &App) {
                     .borders(Borders::ALL),
             )
             .wrap(Wrap { trim: true }),
-            areas[1],
+            menu_area(areas[1]),
         ),
         Screen::Playing | Screen::Finished => draw_game(frame, app, areas[1]),
         Screen::Demo => draw_demo(frame, app, areas[1]),
@@ -1138,13 +1138,24 @@ fn draw(frame: &mut Frame<'_>, app: &App) {
     );
 }
 
+fn menu_area(area: Rect) -> Rect {
+    let width = area.width.min(72);
+    let height = area.height.min(20);
+    Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 2,
+        width,
+        height,
+    )
+}
+
 fn draw_choice(frame: &mut Frame<'_>, app: &App, area: ratatui::layout::Rect) {
     let text = format!("First move (every new match)\n\n   ◀  {:?}  ▶\n\nHot-seat: Enter\nPractice against intelligence: i\nWatch two agents: a\nCreate network room: n\nJoin room: set GOTG_ROOM_CODE, then j\nServer URL: GOTG_SERVER (default http://127.0.0.1:3000)\n\n{}", app.setup.first_player, app.notice);
     frame.render_widget(
         Paragraph::new(text)
             .block(Block::default().title("Setup").borders(Borders::ALL))
             .wrap(Wrap { trim: true }),
-        area,
+        menu_area(area),
     );
 }
 
@@ -1165,7 +1176,7 @@ fn draw_practice_setup(frame: &mut Frame<'_>, app: &App, area: Rect) {
                     .borders(Borders::ALL),
             )
             .wrap(Wrap { trim: true }),
-        area,
+        menu_area(area),
     );
 }
 
@@ -1182,7 +1193,7 @@ fn draw_demo_setup(frame: &mut Frame<'_>, app: &App, area: Rect) {
         Paragraph::new(text)
             .block(Block::default().title("Demo setup").borders(Borders::ALL))
             .wrap(Wrap { trim: true }),
-        area,
+        menu_area(area),
     );
 }
 
@@ -1191,7 +1202,14 @@ fn draw_deployment(frame: &mut Frame<'_>, app: &App, player: Player, area: ratat
     let draft = &app.deployment_drafts[player_index(player)];
     let army = draft.pieces();
     let board_pieces = board_pieces(player, army);
-    let board = board_lines(None, &app.cursor, app.selected, None, &board_pieces);
+    let board = board_lines(
+        None,
+        &app.cursor,
+        app.selected,
+        None,
+        &board_pieces,
+        BoardLayout::fit(split[0]),
+    );
     frame.render_widget(
         Paragraph::new(board).block(
             Block::default()
@@ -1233,7 +1251,14 @@ fn draw_demo(frame: &mut Frame<'_>, app: &App, area: ratatui::layout::Rect) {
         })
         .collect();
     let split = board_and_sidebar_areas(area);
-    let board = board_lines(None, &app.cursor, None, None, &pieces);
+    let board = board_lines(
+        None,
+        &app.cursor,
+        None,
+        None,
+        &pieces,
+        BoardLayout::fit(split[0]),
+    );
     frame.render_widget(
         Paragraph::new(board).block(
             Block::default()
@@ -1306,7 +1331,7 @@ fn draw_handoff(frame: &mut Frame<'_>, player: Player, notice: &str, area: ratat
                     .borders(Borders::ALL),
             )
             .wrap(Wrap { trim: true }),
-        area,
+        menu_area(area),
     );
 }
 
@@ -1333,6 +1358,7 @@ fn draw_game(frame: &mut Frame<'_>, app: &App, area: ratatui::layout::Rect) {
         app.selected,
         app.drag_from,
         &cells,
+        BoardLayout::fit(split[0]),
     );
     frame.render_widget(
         Paragraph::new(board).block(
@@ -1384,65 +1410,106 @@ fn board_lines(
     selected: Option<Position>,
     drag_from: Option<Position>,
     pieces: &[BoardPiece],
+    layout: BoardLayout,
 ) -> Vec<Line<'static>> {
-    let mut header = vec![Span::raw("      ")];
-    header.extend((b'A'..=b'I').map(|file| Span::raw(format!("{:^5}", file as char))));
+    let width = usize::from(layout.width);
+    let margin = " ".repeat(usize::from(ROW_LABEL_WIDTH + layout.left));
+    let files = || (b'A'..=b'I').map(|file| Span::raw(format!("{:^width$}", file as char)));
+    let mut header = vec![Span::raw(margin.clone())];
+    header.extend(files());
     let mut lines = vec![Line::from(header)];
     for row in (0..8).rev() {
-        let mut spans = vec![Span::styled(
-            format!("{row:^6}"),
-            Style::default().fg(Color::Yellow),
-        )];
-        for col in 0..9 {
-            let position = Position { row, col };
-            let board_piece = pieces.iter().find(|piece| piece.position == position);
-            let text = board_piece
-                .map(|piece| piece_label(view, *piece))
-                .unwrap_or_else(|| "  ·  ".into());
-            let owner_color = board_piece.map(|piece| player_color(piece.owner));
-            let focused = *cursor == position;
-            let is_selected = selected == Some(position);
-            let is_legal_drop = drag_from.is_some_and(|from| {
-                view.is_some_and(|view| is_legal_move_destination(view, from, position))
-            });
-            let is_hovered_drop = drag_from.is_some_and(|from| focused && from != position);
-            let color = if is_hovered_drop || focused {
-                Color::Black
-            } else if is_legal_drop {
-                Color::White
-            } else if is_selected {
-                Color::Yellow
+        for line in 0..layout.height {
+            let is_label_line = line == (layout.height - 1) / 2;
+            let row_label = if is_label_line {
+                format!("{row:^6}")
             } else {
-                owner_color.unwrap_or(Color::White)
+                " ".repeat(usize::from(ROW_LABEL_WIDTH))
             };
-            let bg = if is_hovered_drop && is_legal_drop {
-                Color::Rgb(130, 235, 130)
-            } else if is_hovered_drop {
-                Color::Rgb(150, 65, 55)
-            } else if is_legal_drop {
-                Color::Rgb(35, 105, 60)
-            } else if focused {
-                Color::Yellow
-            } else if (row + col) % 2 == 0 {
-                Color::Rgb(68, 62, 52)
-            } else {
-                Color::Rgb(44, 42, 38)
-            };
-            spans.push(Span::styled(
-                format!("{text:^5}"),
-                Style::default().fg(color).bg(bg).add_modifier(
-                    if is_selected || is_legal_drop || is_hovered_drop {
-                        Modifier::BOLD
-                    } else {
-                        Modifier::empty()
-                    },
-                ),
-            ));
+            let mut spans = vec![Span::styled(
+                format!("{}{row_label}", " ".repeat(usize::from(layout.left))),
+                Style::default().fg(Color::Yellow),
+            )];
+            for col in 0..9 {
+                let position = Position { row, col };
+                let board_piece = pieces.iter().find(|piece| piece.position == position);
+                let text = board_piece
+                    .map(|piece| piece_label(view, *piece))
+                    .unwrap_or_else(|| "  ·  ".into());
+                let owner_color = board_piece.map(|piece| player_color(piece.owner));
+                let focused = *cursor == position;
+                let is_selected = selected == Some(position);
+                let is_legal_drop = drag_from.is_some_and(|from| {
+                    view.is_some_and(|view| is_legal_move_destination(view, from, position))
+                });
+                let is_hovered_drop = drag_from.is_some_and(|from| focused && from != position);
+                let color = if is_hovered_drop || focused {
+                    Color::Black
+                } else if is_legal_drop {
+                    Color::White
+                } else if is_selected {
+                    Color::Yellow
+                } else {
+                    owner_color.unwrap_or(Color::White)
+                };
+                let bg = if is_hovered_drop && is_legal_drop {
+                    Color::Rgb(130, 235, 130)
+                } else if is_hovered_drop {
+                    Color::Rgb(150, 65, 55)
+                } else if is_legal_drop {
+                    Color::Rgb(35, 105, 60)
+                } else if focused {
+                    Color::Yellow
+                } else if (row + col) % 2 == 0 {
+                    Color::Rgb(68, 62, 52)
+                } else {
+                    Color::Rgb(44, 42, 38)
+                };
+                let modifier = if is_selected || is_legal_drop || is_hovered_drop {
+                    Modifier::BOLD
+                } else {
+                    Modifier::empty()
+                };
+                // Tall squares draw each piece as a tile inside the square.
+                let tiled = layout.height >= 3;
+                let edge_line = tiled && (line == 0 || line == layout.height - 1);
+                match board_piece {
+                    Some(piece) if tiled && !edge_line => {
+                        let (tile_fg, tile_bg) = if is_selected {
+                            (Color::Black, Color::Yellow)
+                        } else {
+                            match piece.owner {
+                                Player::White => (Color::Black, Color::Rgb(238, 232, 218)),
+                                Player::Black => (Color::Cyan, Color::Rgb(8, 8, 8)),
+                            }
+                        };
+                        let inner = width - 2;
+                        let label = if is_label_line { text.as_str() } else { "" };
+                        let square = Style::default().bg(bg);
+                        spans.push(Span::styled(" ", square));
+                        spans.push(Span::styled(
+                            format!("{label:^inner$}"),
+                            Style::default()
+                                .fg(tile_fg)
+                                .bg(tile_bg)
+                                .add_modifier(Modifier::BOLD),
+                        ));
+                        spans.push(Span::styled(" ", square));
+                    }
+                    _ => {
+                        let label = if is_label_line { text.as_str() } else { "" };
+                        spans.push(Span::styled(
+                            format!("{label:^width$}"),
+                            Style::default().fg(color).bg(bg).add_modifier(modifier),
+                        ));
+                    }
+                }
+            }
+            lines.push(Line::from(spans));
         }
-        lines.push(Line::from(spans));
     }
-    let mut footer = vec![Span::raw("      ")];
-    footer.extend((b'A'..=b'I').map(|file| Span::raw(format!("{:^5}", file as char))));
+    let mut footer = vec![Span::raw(margin)];
+    footer.extend(files());
     lines.push(Line::from(footer));
     lines
 }
@@ -1482,29 +1549,61 @@ fn main_area(area: Rect) -> Rect {
 }
 
 fn board_and_sidebar_areas(area: Rect) -> [Rect; 2] {
+    let sidebar = (area.width.saturating_mul(28) / 100).min(46);
     let areas = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(72), Constraint::Percentage(28)])
+        .constraints([Constraint::Min(0), Constraint::Length(sidebar)])
         .split(area);
     [areas[0], areas[1]]
 }
 
-fn board_position(area: Rect, column: u16, row: u16) -> Option<Position> {
-    const LABEL_WIDTH: u16 = 6;
-    const CELL_WIDTH: u16 = 5;
-    const BOARD_COLUMNS: u16 = 9;
+const ROW_LABEL_WIDTH: u16 = 6;
 
-    if area.width < LABEL_WIDTH + CELL_WIDTH * BOARD_COLUMNS + 2 {
+/// Terminal cells used by one board square, and the padding that centres the board.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BoardLayout {
+    width: u16,
+    height: u16,
+    left: u16,
+}
+
+impl BoardLayout {
+    const COMPACT: Self = Self {
+        width: 5,
+        height: 1,
+        left: 0,
+    };
+
+    /// Largest squares that fit the bordered panel, never smaller than compact.
+    fn fit(area: Rect) -> Self {
+        let inner_width = area.width.saturating_sub(2 + ROW_LABEL_WIDTH);
+        // Two borders plus the file letters above and below the board.
+        let rows = (area.height.saturating_sub(4) / 8).clamp(1, 6);
+        let columns = (inner_width / 9).max(Self::COMPACT.width);
+        // A terminal cell is about twice as tall as wide, so keep squares wide.
+        let height = rows.min(columns / 3).max(1);
+        let width = columns.min(height * 4).max(Self::COMPACT.width);
+        Self {
+            width,
+            height,
+            left: inner_width.saturating_sub(width * 9) / 2,
+        }
+    }
+}
+
+fn board_position(area: Rect, column: u16, row: u16) -> Option<Position> {
+    let layout = BoardLayout::fit(area);
+    if area.width < ROW_LABEL_WIDTH + layout.width * 9 + 2 {
         return None;
     }
-    let board_column = column.checked_sub(area.x + 1 + LABEL_WIDTH)?;
+    let board_column = column.checked_sub(area.x + 1 + ROW_LABEL_WIDTH + layout.left)?;
     let board_row = row.checked_sub(area.y + 2)?;
-    if board_column >= CELL_WIDTH * BOARD_COLUMNS || board_row >= 8 {
+    if board_column >= layout.width * 9 || board_row >= layout.height * 8 {
         return None;
     }
     Some(Position {
-        row: (7 - board_row) as u8,
-        col: (board_column / CELL_WIDTH) as u8,
+        row: (7 - board_row / layout.height) as u8,
+        col: (board_column / layout.width) as u8,
     })
 }
 
@@ -1916,14 +2015,26 @@ mod tests {
         assert_eq!(board_position(Rect::new(0, 0, 52, 12), 7, 2), None);
     }
 
+    /// Terminal coordinates of the middle of a board square.
+    fn square_centre(board: Rect, position: Position) -> (u16, u16) {
+        let layout = BoardLayout::fit(board);
+        let column = board.x
+            + 1
+            + ROW_LABEL_WIDTH
+            + layout.left
+            + u16::from(position.col) * layout.width
+            + layout.width / 2;
+        let row = board.y + 2 + u16::from(7 - position.row) * layout.height + layout.height / 2;
+        (column, row)
+    }
+
     #[test]
     fn mouse_click_places_a_deployment_piece_and_wheel_moves_cursor() {
         let mut app = App::new();
         app.screen = Screen::Deploy(Player::White);
         let area = Rect::new(0, 0, 100, 40);
         let board = board_and_sidebar_areas(main_area(area))[0];
-        let column = board.x + 7;
-        let row = board.y + 9;
+        let (column, row) = square_centre(board, Position { row: 0, col: 0 });
 
         app.handle_mouse(
             mouse(MouseEventKind::Down(MouseButton::Left), column, row),
@@ -1956,8 +2067,7 @@ mod tests {
         let area = Rect::new(0, 0, 100, 40);
         let board = board_and_sidebar_areas(main_area(area))[0];
         let click = |position: Position| {
-            let column = board.x + 7 + u16::from(position.col) * 5 + 2;
-            let row = board.y + 2 + u16::from(7 - position.row);
+            let (column, row) = square_centre(board, position);
             mouse(MouseEventKind::Down(MouseButton::Left), column, row)
         };
 
@@ -1992,8 +2102,7 @@ mod tests {
         let area = Rect::new(0, 0, 100, 40);
         let board = board_and_sidebar_areas(main_area(area))[0];
         let mouse_at = |kind, position: Position| {
-            let column = board.x + 7 + u16::from(position.col) * 5 + 2;
-            let row = board.y + 2 + u16::from(7 - position.row);
+            let (column, row) = square_centre(board, position);
             mouse(kind, column, row)
         };
         let from = Position { row: 1, col: 6 };
@@ -2033,8 +2142,16 @@ mod tests {
             Some(from),
             Some(from),
             &pieces,
+            BoardLayout::COMPACT,
         );
-        let hovered_lines = board_lines(Some(view), &legal, Some(from), Some(from), &pieces);
+        let hovered_lines = board_lines(
+            Some(view),
+            &legal,
+            Some(from),
+            Some(from),
+            &pieces,
+            BoardLayout::COMPACT,
+        );
         let line = 1 + usize::from(7 - legal.row);
         let cell = 1 + usize::from(legal.col);
 
@@ -2062,7 +2179,14 @@ mod tests {
                 position: Position { row: 7, col: 1 },
             },
         ];
-        let lines = board_lines(None, &Position { row: 0, col: 8 }, None, None, &pieces);
+        let lines = board_lines(
+            None,
+            &Position { row: 0, col: 8 },
+            None,
+            None,
+            &pieces,
+            BoardLayout::COMPACT,
+        );
         let row = &lines[1];
 
         assert_eq!(row.spans[1].content.trim(), "W:G5");
@@ -2095,6 +2219,7 @@ mod tests {
             None,
             None,
             &pieces,
+            BoardLayout::COMPACT,
         );
 
         assert_eq!(lines[1].spans[1].content.trim(), "B:??");
@@ -2210,5 +2335,28 @@ mod tests {
             ),
             "B:??"
         );
+    }
+
+    #[test]
+    fn board_scales_with_the_terminal_and_clicks_stay_aligned() {
+        let compact = BoardLayout::fit(Rect::new(0, 0, 57, 18));
+        assert_eq!((compact.width, compact.height), (5, 1));
+        let area = Rect::new(0, 3, 191, 55);
+        let layout = BoardLayout::fit(area);
+        assert!(layout.width > 5 && layout.height >= 3);
+        assert!(layout.width * 9 + ROW_LABEL_WIDTH + 2 <= area.width);
+        assert!(layout.height * 8 + 4 <= area.height);
+        let left = area.x + 1 + ROW_LABEL_WIDTH + layout.left;
+        let last_column = left + layout.width * 9 - 1;
+        let last_row = area.y + 2 + layout.height * 8 - 1;
+        assert_eq!(
+            board_position(area, left, area.y + 2),
+            Some(Position { row: 7, col: 0 })
+        );
+        assert_eq!(
+            board_position(area, last_column, last_row),
+            Some(Position { row: 0, col: 8 })
+        );
+        assert_eq!(board_position(area, last_column + 1, last_row), None);
     }
 }

@@ -12,6 +12,7 @@ This file records released behavior and meaningful changes prepared for the next
 
 - The desktop app now renders the names on the full piece art.
 - The desktop board scales with the window, pieces keep their 3:2 shape, and the side panel wraps and scrolls instead of clipping.
+- The terminal board and its mouse targets scale with the terminal size, and menu screens are centred.
 
 ## `0.3.2`
 
