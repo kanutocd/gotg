@@ -16,15 +16,15 @@ members = [
 edition    = "2021"
 license    = "MIT"
 repository = "https://github.com/kanutocd/gotg"
-version    = "0.3.1"
+version    = "0.3.2"
 
 [workspace.dependencies]
 serde         = { version = "1", features = ["derive"] }
 serde_json    = "1"
 thiserror     = "2"
 rand          = "0.8"
-gotg-core     = { path = "crates/gotg-core", version = "0.3.1" }
-gotg-assets   = { path = "crates/gotg-assets", version = "0.3.1" }
-gotg-protocol = { path = "crates/gotg-protocol", version = "0.3.1" }
-gotg-client   = { path = "crates/gotg-client", version = "0.3.1" }
-gotg-intelligence = { path = "crates/gotg-intelligence", version = "0.3.1" }
+gotg-core     = { path = "crates/gotg-core", version = "0.3.2" }
+gotg-assets   = { path = "crates/gotg-assets", version = "0.3.2" }
+gotg-protocol = { path = "crates/gotg-protocol", version = "0.3.2" }
+gotg-client   = { path = "crates/gotg-client", version = "0.3.2" }
+gotg-intelligence = { path = "crates/gotg-intelligence", version = "0.3.2" }

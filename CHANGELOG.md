@@ -2,15 +2,27 @@
 
 This file records released behavior and meaningful changes prepared for the next release.
 
-## Unreleased
+## `0.3.2`
 
-- AI pieces are classified by combatant role (`PieceRole`), and automated deployment builds formations from named opening strategies (`DeploymentStrategy`). Practice uses Linear Assault; Standard and Strong move to another strategy on each reroll.
-- Standard and Strong stop advancing into the enemy half once both of their four- and five-star Generals are gone and they are outnumbered.
-- The practice opponent now draws a new seed for each match, so its formation and moves vary. `start_practice_seeded` reproduces a match.
-- The two-agent demo now lets you choose a deployment candidate for White and for Black before starting the game, in the TUI, desktop, and browser apps.
-- The browser and desktop setup screens show "First move" as a setting for every new match, not only hot-seat.
-- Automated formations now leave no more than two empty squares side by side, and keep at least one Spy and three Privates off the back row. Manual placements are never moved.
+### Added
+
+- AI pieces are classified by combatant role (`PieceRole`), and automated deployment builds formations from named opening strategies (`DeploymentStrategy`).
+- The two-agent demo lets you choose a deployment candidate for White and for Black before starting the game, in the TUI, desktop, and browser apps.
 - The apps show the strategy name with each Smart deployment and demo formation.
+- `start_practice_seeded` reproduces a practice match from a seed.
+
+### Changed
+
+- Practice uses Linear Assault; Standard and Strong move to another strategy on each reroll. Formations and AI moves differ from `0.3.1`.
+- Automated formations leave no more than two empty squares side by side, and keep at least one Spy and three Privates off the back row. Manual placements are never moved.
+- Standard and Strong stop advancing into the enemy half once both of their four- and five-star Generals are gone and they are outnumbered.
+- The practice opponent draws a new seed for each match, so its formation and moves vary.
+- The browser and desktop setup screens show "First move" as a setting for every new match, not only hot-seat.
+
+### Compatibility
+
+- Public Rust APIs from `0.3.1` are unchanged; this release only adds to them.
+- The wire protocol remains version 3 and the game rules version remains 1.
 
 ## `0.3.1`
 
