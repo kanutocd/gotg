@@ -152,3 +152,27 @@ strategy quality.
 The human playtest procedure above has not been performed. It requires human
 observations about repeated or clearly poor choices; automated self-play
 cannot supply those observations.
+
+## 100-seed run after the Flag-advance change
+
+On 2026-12-27 the same command was run after all tiers began penalizing a
+forward Flag move and taking an immediately winning one. The change was applied
+on top of revision `8482c8e`. These results supersede the earlier tables as the
+baseline for later changes.
+
+```text
+seeds per side order: 100; candidate budget: 32
+white,black,white_wins,black_wins,draws,step_limited,policy_errors
+Practice,Practice,110,90,0,0,0
+Practice,Standard,85,115,0,0,0
+Practice,Strong,75,123,0,2,0
+Standard,Practice,124,76,0,0,0
+Standard,Standard,104,96,0,0,0
+Standard,Strong,85,113,0,2,0
+Strong,Practice,126,72,0,2,0
+Strong,Standard,93,104,0,3,0
+Strong,Strong,95,104,0,1,0
+```
+
+There were no policy errors or draws. Ten games reached the presentation step
+limit. This is still not evidence of human performance or strategy quality.

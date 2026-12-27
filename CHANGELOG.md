@@ -10,6 +10,7 @@ This file records released behavior and meaningful changes prepared for the next
 - When a Flag was awaiting its final challenge, the opponent could win by moving their own Flag to the far back rank. The waiting Flag now wins if it survives that turn. Replaying a recorded match that ended this way now gives the corrected winner.
 - `GET /rooms` listed every room, including full and in-progress matches. It now lists only rooms with a free seat.
 - CI now runs `scripts/check.sh`, which adds the browser JavaScript tests and a rustdoc warning check.
+- The Practice AI no longer rewards advancing its own Flag. All AI tiers now take a Flag move that wins immediately.
 
 ## `0.3.0`
 ### Added

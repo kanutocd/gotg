@@ -558,6 +558,18 @@ impl PracticePolicy {
         if candidates.is_empty() {
             return Err(IntelligenceError::NoLegalMove);
         }
+        // Checked before the budget truncates candidates.
+        if let Some((from, to, _, _)) = candidates.iter().find(|(_, to, occupancy, rank)| {
+            *rank == Piece::Flag
+                && *occupancy == LegalMoveOccupancy::Empty
+                && wins_by_reaching_end(view, *to)
+        }) {
+            return Ok(GameAction::Move {
+                player,
+                from: *from,
+                to: *to,
+            });
+        }
 
         // The board bounds total legal destinations. Shuffle before truncation
         // so the finite scoring budget does not systematically favor early IDs.
@@ -606,6 +618,17 @@ impl PracticePolicy {
             .ok_or(IntelligenceError::NoLegalMove)?;
         Ok(GameAction::Move { player, from, to })
     }
+}
+
+/// Whether a Flag moving to `to` wins at once: the far rank, with no adjacent
+/// enemy to challenge it. Uses only public positions.
+fn wins_by_reaching_end(view: &PlayerView, to: Position) -> bool {
+    let goal_row = if view.viewer == Player::White { 7 } else { 0 };
+    to.row == goal_row
+        && !view.pieces.iter().any(|piece| {
+            piece.owner != view.viewer
+                && piece.position.row.abs_diff(to.row) + piece.position.col.abs_diff(to.col) == 1
+        })
 }
 
 fn validate_manual(player: Player, manual: &[ManualPlacement]) -> Result<(), IntelligenceError> {
@@ -764,16 +787,18 @@ fn score_move(
     if occupancy == LegalMoveOccupancy::Opponent {
         score += 1;
     }
+    // No tier exposes its Flag as routine progress.
     if rank == Piece::Flag && forward > 0 {
-        score += 1;
+        score -= 3;
     }
-    if level != IntelligenceLevel::Practice {
-        // Keep important ranks mobile; avoid exposing the Flag to routine advance.
-        score += match rank {
-            Piece::General5Star | Piece::General4Star | Piece::General3Star => 1,
-            Piece::Flag if forward > 0 => -3,
-            _ => 0,
-        };
+    if level != IntelligenceLevel::Practice
+        && matches!(
+            rank,
+            Piece::General5Star | Piece::General4Star | Piece::General3Star
+        )
+    {
+        // Keep important ranks mobile.
+        score += 1;
     }
     if level == IntelligenceLevel::Strong && occupancy == LegalMoveOccupancy::Opponent {
         // Evidence is a bounded summary of public outcomes for this player.
@@ -818,7 +843,7 @@ fn mix_seed(seed: u64, value: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gotg_core::{BoardState, GameRecorder, PlacedPiece};
+    use gotg_core::{BoardState, GameRecorder, PlacedPiece, ViewPiece};
 
     fn full_setup(black_ranks_reversed: bool) -> Vec<PlacedPiece> {
         let mut pieces = Vec::with_capacity(42);
@@ -972,6 +997,75 @@ mod tests {
     }
 
     #[test]
+    fn no_tier_prefers_advancing_its_flag_over_stepping_sideways() {
+        for level in [
+            IntelligenceLevel::Practice,
+            IntelligenceLevel::Standard,
+            IntelligenceLevel::Strong,
+        ] {
+            let score = |row, col| {
+                score_move(
+                    Player::White,
+                    Position { row: 1, col: 4 },
+                    Position { row, col },
+                    LegalMoveOccupancy::Empty,
+                    Piece::Flag,
+                    level,
+                    0,
+                )
+            };
+            assert!(score(2, 4) < score(1, 3), "{level:?}");
+        }
+    }
+
+    #[test]
+    fn every_tier_takes_a_winning_flag_move() {
+        let piece = |id, owner, piece, row, col| ViewPiece {
+            id: PieceId(id),
+            owner,
+            position: Position { row, col },
+            piece,
+        };
+        let view = PlayerView {
+            version: 1,
+            viewer: Player::White,
+            state: ViewGameState::InProgress {
+                turn: Player::White,
+                pending_draw: None,
+            },
+            pieces: vec![
+                piece(1, Player::White, MaskedPiece::Visible(Piece::Flag), 6, 0),
+                piece(2, Player::White, MaskedPiece::Visible(Piece::Private), 1, 4),
+                piece(
+                    3,
+                    Player::Black,
+                    MaskedPiece::Hidden { id: PieceId(3) },
+                    7,
+                    8,
+                ),
+            ],
+        };
+        for level in [
+            IntelligenceLevel::Practice,
+            IntelligenceLevel::Standard,
+            IntelligenceLevel::Strong,
+        ] {
+            // A budget of one shows the win is not lost to truncation.
+            let budget = CandidateBudget::new(1).expect("valid budget");
+            let action = PracticePolicy::with_level(7, budget, level).choose_move(&view, &[]);
+            assert_eq!(
+                action,
+                Ok(GameAction::Move {
+                    player: Player::White,
+                    from: Position { row: 6, col: 0 },
+                    to: Position { row: 7, col: 0 },
+                }),
+                "{level:?}"
+            );
+        }
+    }
+
+    #[test]
     fn tiers_are_reproducible_and_keep_the_same_finite_budget() {
         let budget = CandidateBudget::new(7).expect("valid finite budget");
         for level in [
@@ -990,32 +1084,8 @@ mod tests {
     }
 
     #[test]
-    fn stronger_move_tiers_apply_rank_and_public_history_evidence() {
+    fn strong_tier_applies_public_history_evidence() {
         let from = Position { row: 1, col: 4 };
-        let forward = Position { row: 2, col: 4 };
-        let practice = score_move(
-            Player::White,
-            from,
-            forward,
-            LegalMoveOccupancy::Empty,
-            Piece::Flag,
-            IntelligenceLevel::Practice,
-            0,
-        );
-        let standard = score_move(
-            Player::White,
-            from,
-            forward,
-            LegalMoveOccupancy::Empty,
-            Piece::Flag,
-            IntelligenceLevel::Standard,
-            0,
-        );
-        assert!(
-            standard < practice,
-            "Standard protects the Flag from routine advance"
-        );
-
         let history = [PublicObservation {
             action: GameAction::Move {
                 player: Player::White,
