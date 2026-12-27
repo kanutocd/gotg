@@ -129,6 +129,12 @@ The TUI, desktop, and browser apps build a local `PracticeMatch` through `gotg_c
 
 The autoplay flow uses `AutoplaySession`, which wraps `AutoplayMatch` with two independently seeded policies. Each policy receives only its side's `PlayerView` and public observations. `frame()` returns a rank-free `SpectatorFrame`; the local renderers call `demo_display_frame()` for a `DemoDisplayFrame` that includes both armies' ranks and piece positions. That display frame is local-only and must not enter protocol messages or policy inputs. The session stops at 500 steps; each client owns its play/pause/step timing and reports the limit with a presentation-limit message, not a game result.
 
+### Roles and strategies
+
+`gotg-intelligence` classifies pieces with `PieceRole` and builds automated deployments from a `DeploymentStrategy`. These are playing heuristics, so `gotg-core` does not know about them. Practice uses Linear Assault; Standard and Strong choose among the other seven strategies by seed and reroll ordinal. Manual placements are always kept.
+
+The roles follow the [Wikipedia article](https://en.wikipedia.org/wiki/Game_of_the_Generals). Its piece counts and rank ranges disagree in places, so the named rank ranges are used: Killers are the five- and four-star Generals, Sweepers run from three-star General to Major, and Probers from Captain to Sergeant.
+
 ### Server-hosted match
 
 1. A client creates a room through `POST /rooms`, or joins through `POST /rooms/{code}/join`; the server returns the assigned side and reconnect token.

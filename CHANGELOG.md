@@ -2,6 +2,11 @@
 
 This file records released behavior and meaningful changes prepared for the next release.
 
+## Unreleased
+
+- AI pieces are classified by combatant role (`PieceRole`), and automated deployment builds formations from named opening strategies (`DeploymentStrategy`). Practice uses Linear Assault; Standard and Strong move to another strategy on each reroll.
+- Standard and Strong stop advancing into the enemy half once both of their four- and five-star Generals are gone and they are outnumbered.
+
 ## `0.3.1`
 
 ### Added

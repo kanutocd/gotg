@@ -5,12 +5,16 @@
 //! limited to player-visible views, public observations, and the player's own
 //! deployment choices.
 
+mod strategy;
+
+pub use strategy::{DeploymentStrategy, PieceRole};
+
 use gotg_core::{
     validate_deployment, ChallengeResult, GameAction, GameError, GameRecorder, GameState,
     GameTransition, LegalMoveOccupancy, MaskedPiece, Piece, PieceId, Player, PlayerView, Position,
     ViewGameState, ROSTER,
 };
-use rand::{rngs::StdRng, seq::SliceRandom, Rng, SeedableRng};
+use rand::{rngs::StdRng, seq::SliceRandom, SeedableRng};
 use thiserror::Error;
 
 /// Maximum number of candidates considered by one policy decision.
@@ -493,18 +497,21 @@ impl PracticePolicy {
     ) -> Result<DeploymentCandidate, IntelligenceError> {
         validate_manual(player, manual)?;
         let mut rng = StdRng::seed_from_u64(mix_seed(self.seed, ordinal));
+        let strategy = self.deployment_strategy(ordinal);
+        let mirrored = mix_seed(self.seed, !ordinal) & 1 == 1;
         let mut best_score = i32::MIN;
         let mut best: Option<Vec<CandidatePlacement>> = None;
 
         for _ in 0..self.budget.limit() {
-            let candidate = complete_candidate(player, manual, &mut rng);
+            let (candidate, fit) =
+                strategy::formation(player, manual, strategy, mirrored, &mut rng);
             let core_placements: Vec<_> = candidate
                 .iter()
                 .map(|placement| (placement.piece, placement.position))
                 .collect();
             validate_deployment(player, &core_placements)
                 .map_err(IntelligenceError::InvalidGeneratedDeployment)?;
-            let score = score_deployment(player, &candidate, self.level);
+            let score = fit + score_deployment(player, &candidate, self.level) * 2;
             if score > best_score {
                 best_score = score;
                 best = Some(candidate);
@@ -520,6 +527,19 @@ impl PracticePolicy {
             }),
             None => Err(IntelligenceError::InvalidManualPlacements),
         }
+    }
+
+    /// The opening strategy behind the candidate at `ordinal`. Practice always
+    /// uses the beginner's Linear Assault; the other levels move to a different
+    /// strategy with each ordinal.
+    pub fn deployment_strategy(self, ordinal: u64) -> DeploymentStrategy {
+        if self.level == IntelligenceLevel::Practice {
+            return DeploymentStrategy::LinearAssault;
+        }
+        let advanced = &DeploymentStrategy::ALL[1..];
+        let count = advanced.len() as u64;
+        let index = (mix_seed(self.seed, 0x57A7) % count + ordinal % count) % count;
+        advanced[index as usize]
     }
 
     /// Proposes a legal move using only the player's redacted view and public history.
@@ -582,34 +602,31 @@ impl PracticePolicy {
         } else {
             0
         };
+        let defensive = self.level != IntelligenceLevel::Practice && is_defensive(view);
+        let rate = |(from, to, occupancy, rank): &(_, _, _, _)| {
+            let score = score_move(
+                player,
+                *from,
+                *to,
+                *occupancy,
+                *rank,
+                self.level,
+                challenge_evidence,
+            );
+            if defensive {
+                score - overreach_penalty(player, *from, *to)
+            } else {
+                score
+            }
+        };
         let best_score = candidates
             .iter()
-            .map(|(from, to, occupancy, rank)| {
-                score_move(
-                    player,
-                    *from,
-                    *to,
-                    *occupancy,
-                    *rank,
-                    self.level,
-                    challenge_evidence,
-                )
-            })
+            .map(rate)
             .max()
             .ok_or(IntelligenceError::NoLegalMove)?;
         let best: Vec<_> = candidates
             .into_iter()
-            .filter(|(from, to, occupancy, rank)| {
-                score_move(
-                    player,
-                    *from,
-                    *to,
-                    *occupancy,
-                    *rank,
-                    self.level,
-                    challenge_evidence,
-                ) == best_score
-            })
+            .filter(|candidate| rate(candidate) == best_score)
             .collect();
         let mut rng = StdRng::seed_from_u64(mix_seed(self.seed, best_score as u64));
         let (from, to, _, _) = best
@@ -652,43 +669,6 @@ fn validate_manual(player: Player, manual: &[ManualPlacement]) -> Result<(), Int
         remaining.remove(index);
     }
     Ok(())
-}
-
-fn complete_candidate<R: Rng + ?Sized>(
-    player: Player,
-    manual: &[ManualPlacement],
-    rng: &mut R,
-) -> Vec<CandidatePlacement> {
-    let mut remaining = ROSTER.to_vec();
-    for placement in manual {
-        if let Some(index) = remaining.iter().position(|piece| *piece == placement.piece) {
-            remaining.remove(index);
-        }
-    }
-    let start_row = if player == Player::White { 0 } else { 5 };
-    let mut open_squares: Vec<_> = (start_row..start_row + 3)
-        .flat_map(|row| (0..9).map(move |col| Position { row, col }))
-        .filter(|position| !manual.iter().any(|placed| placed.position == *position))
-        .collect();
-    remaining.shuffle(rng);
-    open_squares.shuffle(rng);
-    let generated = remaining
-        .into_iter()
-        .zip(open_squares)
-        .map(|(piece, position)| CandidatePlacement {
-            piece,
-            position,
-            source: PlacementSource::Generated,
-        });
-    manual
-        .iter()
-        .map(|placement| CandidatePlacement {
-            piece: placement.piece,
-            position: placement.position,
-            source: PlacementSource::Manual,
-        })
-        .chain(generated)
-        .collect()
 }
 
 fn score_deployment(
@@ -805,6 +785,39 @@ fn score_move(
         score += challenge_evidence;
     }
     score
+}
+
+/// Whether to hold the line: both Killers are gone and the army is
+/// outnumbered. Uses own ranks and public piece counts only.
+fn is_defensive(view: &PlayerView) -> bool {
+    let mut own = 0;
+    let mut enemy = 0;
+    let mut has_killer = false;
+    for piece in &view.pieces {
+        if piece.owner != view.viewer {
+            enemy += 1;
+            continue;
+        }
+        own += 1;
+        if let MaskedPiece::Visible(rank) = piece.piece {
+            has_killer |= PieceRole::of(rank) == PieceRole::Killer;
+        }
+    }
+    !has_killer && own < enemy
+}
+
+/// Penalty for a defensive side advancing into the enemy's half.
+fn overreach_penalty(player: Player, from: Position, to: Position) -> i32 {
+    let advances_beyond = if player == Player::White {
+        to.row > from.row && to.row >= 4
+    } else {
+        to.row < from.row && to.row <= 3
+    };
+    if advances_beyond {
+        4
+    } else {
+        0
+    }
 }
 
 fn challenge_evidence(
@@ -1063,6 +1076,100 @@ mod tests {
                 "{level:?}"
             );
         }
+    }
+
+    #[test]
+    fn roles_cover_the_roster() {
+        let count = |role| ROSTER.iter().filter(|p| PieceRole::of(**p) == role).count();
+        assert_eq!(count(PieceRole::Spy), 2);
+        assert_eq!(count(PieceRole::Killer), 2);
+        assert_eq!(count(PieceRole::Sweeper), 6);
+        assert_eq!(count(PieceRole::Prober), 4);
+        assert_eq!(count(PieceRole::Private), 6);
+        assert_eq!(count(PieceRole::Flag), 1);
+    }
+
+    #[test]
+    fn advanced_tiers_rotate_through_legal_strategy_formations() {
+        let policy =
+            PracticePolicy::with_level(7, CandidateBudget::default(), IntelligenceLevel::Strong);
+        for player in [Player::White, Player::Black] {
+            let mut seen = Vec::new();
+            for ordinal in 0..7 {
+                let candidate = policy
+                    .deployment_candidate(player, &[], ordinal)
+                    .expect("legal formation");
+                let flag = candidate
+                    .placements
+                    .iter()
+                    .find(|placed| placed.piece == Piece::Flag)
+                    .expect("flag placed");
+                assert_eq!(
+                    flag.position.row,
+                    if player == Player::White { 0 } else { 7 }
+                );
+                seen.push(policy.deployment_strategy(ordinal));
+            }
+            for strategy in &DeploymentStrategy::ALL[1..] {
+                assert!(seen.contains(strategy), "{strategy:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn linear_assault_leads_with_strong_pieces() {
+        let candidate = PracticePolicy::new(7, CandidateBudget::default())
+            .deployment_candidate(Player::White, &[], 0)
+            .expect("legal formation");
+        let strong_in_front = candidate
+            .placements
+            .iter()
+            .filter(|placed| {
+                placed.position.row == 2
+                    && matches!(
+                        PieceRole::of(placed.piece),
+                        PieceRole::Killer | PieceRole::Sweeper
+                    )
+            })
+            .count();
+        assert!(strong_in_front >= 6, "{strong_in_front}");
+    }
+
+    #[test]
+    fn losing_both_killers_while_outnumbered_turns_defensive() {
+        let visible = |id, piece| ViewPiece {
+            id: PieceId(id),
+            owner: Player::White,
+            position: Position {
+                row: 3,
+                col: id as u8,
+            },
+            piece: MaskedPiece::Visible(piece),
+        };
+        let mut view = PlayerView {
+            version: 1,
+            viewer: Player::White,
+            state: ViewGameState::InProgress {
+                turn: Player::White,
+                pending_draw: None,
+            },
+            pieces: vec![visible(1, Piece::Major), visible(2, Piece::Flag)],
+        };
+        assert!(!is_defensive(&view), "not outnumbered");
+        for id in 4..7 {
+            view.pieces.push(ViewPiece {
+                id: PieceId(id),
+                owner: Player::Black,
+                position: Position {
+                    row: 5,
+                    col: id as u8,
+                },
+                piece: MaskedPiece::Hidden { id: PieceId(id) },
+            });
+        }
+        assert!(is_defensive(&view));
+        view.pieces.push(visible(3, Piece::General5Star));
+        assert!(!is_defensive(&view), "a Killer remains");
     }
 
     #[test]

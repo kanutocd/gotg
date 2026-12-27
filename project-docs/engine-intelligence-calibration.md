@@ -176,3 +176,28 @@ Strong,Strong,95,104,0,1,0
 
 There were no policy errors or draws. Ten games reached the presentation step
 limit. This is still not evidence of human performance or strategy quality.
+
+## 100-seed run with roles, strategies, and defensive switching
+
+The same command was run on top of revision `efedf7c` after deployment moved to
+strategy formations and Standard and Strong gained a defensive switch. These
+results are the baseline for later changes.
+
+```text
+seeds per side order: 100; candidate budget: 32
+white,black,white_wins,black_wins,draws,step_limited,policy_errors
+Practice,Practice,105,94,0,1,0
+Practice,Standard,84,116,0,0,0
+Practice,Strong,80,120,0,0,0
+Standard,Practice,115,85,0,0,0
+Standard,Standard,103,95,0,2,0
+Standard,Strong,86,112,0,2,0
+Strong,Practice,126,70,0,4,0
+Strong,Standard,110,90,0,0,0
+Strong,Strong,98,100,0,2,0
+```
+
+The changes did not show a clear gain in strength: differences from the previous
+run go both ways. A trial that also turned defensive without being outnumbered
+left up to 14 of 200 games unfinished per pairing, so it was narrowed. Each tier
+uses a fixed seed here, so this run does not compare the strategies themselves.
