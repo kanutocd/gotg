@@ -139,6 +139,15 @@ pub fn is_legal_move_destination(view: &PlayerView, from: Position, to: Position
         .any(|destination| destination.position == to)
 }
 
+/// Returns the ID for a piece in a locally hosted match, based on its starting square.
+///
+/// Opponents can see piece IDs, so an ID must not depend on a piece's rank or on
+/// the order in which a deployment was built. Starting squares are already public
+/// and unique, which also keeps seeded local matches reproducible.
+pub fn local_piece_id(position: Position) -> PieceId {
+    PieceId(u32::from(position.row) * 9 + u32::from(position.col))
+}
+
 /// Shared hot-seat setup data used by the terminal, desktop, and browser frontends.
 pub struct HotSeatSetup {
     /// Player who takes the first turn after setup.
@@ -958,9 +967,9 @@ impl ClientSession {
     ) -> Result<Self, ClientError> {
         let mut placements = Vec::with_capacity(42);
         for (owner, army) in [(Player::White, white), (Player::Black, black)] {
-            for (index, piece) in army.into_iter().enumerate() {
+            for piece in army {
                 placements.push(PlacedPiece {
-                    id: PieceId((index + usize::from(owner == Player::Black) * 21) as u32),
+                    id: local_piece_id(piece.position),
                     owner,
                     piece: piece.piece,
                     position: piece.position,
@@ -1889,5 +1898,28 @@ mod tests {
             )),
             Err(ClientError::InvalidCompletedHistory)
         );
+    }
+
+    #[test]
+    fn hotseat_piece_ids_do_not_depend_on_hidden_ranks() {
+        let black = deployment(Player::Black);
+        // Same squares and same submission order, with the ranks reassigned.
+        let mut shifted = black.clone();
+        for (index, piece) in shifted.iter_mut().enumerate() {
+            piece.piece = black[(index + 3) % black.len()].piece;
+        }
+        // Same army again, submitted in a different order.
+        let mut reordered = black.clone();
+        reordered.reverse();
+
+        let white_view = |black| {
+            ClientSession::hot_seat(deployment(Player::White), black, Player::White)
+                .expect("valid setup")
+                .view()
+                .cloned()
+        };
+        let expected = white_view(black);
+        assert_eq!(white_view(shifted), expected);
+        assert_eq!(white_view(reordered), expected);
     }
 }

@@ -10,7 +10,7 @@ use gotg_client::{
     is_legal_move_destination, ClientConfig, ClientSession, ClientStartupMode, ClientStatus,
     DeploymentDraft, DeploymentDraftError, HotSeatSetup,
 };
-use gotg_core::{GameAction, PieceId, PlacedPiece, ROSTER};
+use gotg_core::{GameAction, PlacedPiece, ROSTER};
 use gotg_intelligence::{
     AutoplayMatch, CandidateBudget, DeploymentCandidate, IntelligenceLevel, ManualPlacement,
     PracticeMatch, PracticePolicy,
@@ -1588,12 +1588,10 @@ fn candidate_deployment(candidate: &DeploymentCandidate) -> Vec<DeploymentPiece>
 }
 
 fn placed_pieces(player: Player, deployment: Vec<DeploymentPiece>) -> Vec<PlacedPiece> {
-    let start_id = if player == Player::White { 1 } else { 1001 };
     deployment
         .into_iter()
-        .enumerate()
-        .map(|(index, piece)| PlacedPiece {
-            id: PieceId(start_id + index as u32),
+        .map(|piece| PlacedPiece {
+            id: gotg_client::local_piece_id(piece.position),
             owner: player,
             piece: piece.piece,
             position: piece.position,
@@ -1604,6 +1602,7 @@ fn placed_pieces(player: Player, deployment: Vec<DeploymentPiece>) -> Vec<Placed
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gotg_core::PieceId;
     use ratatui::backend::TestBackend;
 
     fn deployment(player: Player) -> Vec<DeploymentPiece> {

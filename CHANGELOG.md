@@ -4,6 +4,10 @@ This file records released behavior and meaningful changes prepared for the next
 
 ## Unreleased
 
+### Fixed
+
+- Hidden opponent ranks could be inferred from piece IDs in hot-seat and local intelligence matches. Local IDs now derive from each piece's starting square. Server-hosted matches were not affected.
+
 ## `0.3.0`
 ### Added
 

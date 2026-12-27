@@ -19,7 +19,7 @@ use gotg_client::{
     is_legal_move_destination, ClientSession, ClientStatus, DeploymentDraft, DeploymentDraftError,
     HotSeatSetup, SavedFormation,
 };
-use gotg_core::{GameAction, PieceId, PlacedPiece};
+use gotg_core::{GameAction, PlacedPiece};
 use gotg_intelligence::{
     AutoplayMatch, CandidateBudget, CandidatePlacement, IntelligenceLevel, ManualPlacement,
     PracticeMatch, PracticePolicy,
@@ -1166,12 +1166,10 @@ fn level_name(level: IntelligenceLevel) -> &'static str {
     }
 }
 fn placed_pieces(player: Player, deployment: Vec<DeploymentPiece>) -> Vec<PlacedPiece> {
-    let first_id = player_index(player) * ROSTER.len() + 1;
     deployment
         .into_iter()
-        .enumerate()
-        .map(|(index, piece)| PlacedPiece {
-            id: PieceId((first_id + index) as u32),
+        .map(|piece| PlacedPiece {
+            id: gotg_client::local_piece_id(piece.position),
             owner: player,
             piece: piece.piece,
             position: piece.position,

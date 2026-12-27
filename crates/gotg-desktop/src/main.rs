@@ -4,7 +4,7 @@ use gotg_client::{
     is_legal_move_destination, ClientConfig, ClientSession, ClientStartupMode, ClientStatus,
     DeploymentDraft, HotSeatSetup, NetworkConnection,
 };
-use gotg_core::{GameAction, PieceId, PlacedPiece};
+use gotg_core::{GameAction, PlacedPiece};
 use gotg_intelligence::{
     AutoplayMatch, CandidateBudget, DemoDisplayFrame, DeploymentCandidate, IntelligenceLevel,
     ManualPlacement, PracticeMatch, PracticePolicy,
@@ -1348,12 +1348,10 @@ fn deployment_with_ids(
     player: Player,
     deployment: &[gotg_protocol::DeploymentPiece],
 ) -> Vec<PlacedPiece> {
-    let start_id = if player == Player::White { 1 } else { 1001 };
     deployment
         .iter()
-        .enumerate()
-        .map(|(index, piece)| PlacedPiece {
-            id: PieceId(start_id + index as u32),
+        .map(|piece| PlacedPiece {
+            id: gotg_client::local_piece_id(piece.position),
             owner: player,
             piece: piece.piece,
             position: piece.position,
