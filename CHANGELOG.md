@@ -2,6 +2,10 @@
 
 This file records released behavior and meaningful changes prepared for the next release.
 
+## Unreleased
+
+- Standard and Strong remember what challenges reveal about enemy pieces. Probers test unidentified pieces, Privates go after suspected Spies, and weak pieces sometimes advance as a bluff. They also stop attacking unidentified pieces with the Flag. Practice is unchanged.
+
 ## `0.3.3`
 
 ### Added

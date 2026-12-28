@@ -221,3 +221,28 @@ Strong,Practice,143,57,0,0,0
 Strong,Standard,118,80,0,2,0
 Strong,Strong,93,104,0,3,0
 ```
+
+## 100-seed run with challenge memory and tactics
+
+The same command was run on top of revision `d7f4032` after Standard and
+Strong gained challenge memory, probing, Spy hunting, and bluffing. These
+results are the baseline for later changes.
+
+```text
+seeds per side order: 100; candidate budget: 32
+white,black,white_wins,black_wins,draws,step_limited,policy_errors
+Practice,Practice,114,86,0,0,0
+Practice,Standard,86,114,0,0,0
+Practice,Strong,61,139,0,0,0
+Standard,Practice,132,67,0,1,0
+Standard,Standard,99,93,0,8,0
+Standard,Strong,69,119,0,12,0
+Strong,Practice,146,54,0,0,0
+Strong,Standard,112,83,0,5,0
+Strong,Strong,88,100,0,12,0
+```
+
+Against the unchanged Practice tier, Strong won 285 of 400 games, up from 264.
+Standard won 246, against 241 before. Up to 12 of 200 games per pairing reached
+the step limit, up from 3. The policies do not react to bluffs, so this run
+cannot measure whether bluffing works.

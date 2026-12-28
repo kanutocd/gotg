@@ -5,8 +5,10 @@
 //! limited to player-visible views, public observations, and the player's own
 //! deployment choices.
 
+mod intel;
 mod strategy;
 
+use intel::Intel;
 pub use strategy::{DeploymentStrategy, PieceRole};
 
 use gotg_core::{
@@ -228,6 +230,7 @@ pub struct PracticeMatch {
     recorder: GameRecorder,
     human: Player,
     agent: PracticePolicy,
+    agent_intel: Intel,
     public_events: Vec<PublicObservation>,
 }
 
@@ -235,6 +238,7 @@ pub struct PracticeMatch {
 pub struct AutoplayMatch {
     recorder: GameRecorder,
     policies: [PracticePolicy; 2],
+    intel: [Intel; 2],
     public_events: Vec<PublicObservation>,
     last_transition: Option<GameTransition>,
 }
@@ -275,6 +279,7 @@ impl PracticeMatch {
             recorder,
             human,
             agent: PracticePolicy::with_level(seed, budget, level),
+            agent_intel: Intel::default(),
             public_events: Vec::new(),
         })
     }
@@ -290,7 +295,9 @@ impl PracticeMatch {
         if player != self.human {
             return Err(MatchError::NotHumanSide);
         }
+        let before = self.recorder.board().to_player_view(self.human.opponent());
         let transition = self.recorder.apply_action(action)?;
+        self.agent_intel.observe(&before, &transition);
         self.public_events.push(observation_from(&transition));
         Ok(transition)
     }
@@ -302,8 +309,11 @@ impl PracticeMatch {
             return Ok(None);
         }
         let view = self.recorder.board().to_player_view(player);
-        let action = self.agent.choose_move(&view, &self.public_events)?;
+        let action =
+            self.agent
+                .choose_informed_move(&view, &self.public_events, &self.agent_intel)?;
         let transition = self.recorder.apply_action(action)?;
+        self.agent_intel.observe(&view, &transition);
         self.public_events.push(observation_from(&transition));
         Ok(Some(transition))
     }
@@ -347,6 +357,7 @@ impl AutoplayMatch {
                 PracticePolicy::with_level(white_seed, budget, levels[0]),
                 PracticePolicy::with_level(black_seed, budget, levels[1]),
             ],
+            intel: Default::default(),
             public_events: Vec::new(),
             last_transition: None,
         })
@@ -369,9 +380,16 @@ impl AutoplayMatch {
     pub fn step(&mut self) -> Result<DemoStep, MatchError> {
         let actor = active_player(self.recorder.board().state()).ok_or(MatchError::Finished)?;
         let view = self.recorder.board().to_player_view(actor);
-        let policy = self.policies[usize::from(actor == Player::Black)];
-        let action = policy.choose_move(&view, &self.public_events)?;
+        let side = usize::from(actor == Player::Black);
+        let action = self.policies[side].choose_informed_move(
+            &view,
+            &self.public_events,
+            &self.intel[side],
+        )?;
+        let other = self.recorder.board().to_player_view(actor.opponent());
         let transition = self.recorder.apply_action(action)?;
+        self.intel[side].observe(&view, &transition);
+        self.intel[1 - side].observe(&other, &transition);
         self.public_events.push(observation_from(&transition));
         self.last_transition = Some(transition);
         Ok(DemoStep {
@@ -550,6 +568,16 @@ impl PracticePolicy {
         view: &PlayerView,
         public_history: &[PublicObservation],
     ) -> Result<GameAction, IntelligenceError> {
+        self.choose_informed_move(view, public_history, &Intel::default())
+    }
+
+    /// [`Self::choose_move`] with what this side has learned from challenges.
+    fn choose_informed_move(
+        self,
+        view: &PlayerView,
+        public_history: &[PublicObservation],
+        intel: &Intel,
+    ) -> Result<GameAction, IntelligenceError> {
         let player = view.viewer;
         if !matches!(view.state, ViewGameState::InProgress { turn, pending_draw: None } if turn == player)
         {
@@ -603,6 +631,8 @@ impl PracticePolicy {
             0
         };
         let defensive = self.level != IntelligenceLevel::Practice && is_defensive(view);
+        // Now and then a weak piece advances as if it were strong.
+        let bluff = mix_seed(self.seed, public_history.len() as u64).is_multiple_of(4);
         let rate = |(from, to, occupancy, rank): &(_, _, _, _)| {
             let score = score_move(
                 player,
@@ -613,10 +643,15 @@ impl PracticePolicy {
                 self.level,
                 challenge_evidence,
             );
-            if defensive {
+            let score = if defensive {
                 score - overreach_penalty(player, *from, *to)
             } else {
                 score
+            };
+            if self.level == IntelligenceLevel::Practice {
+                score
+            } else {
+                score + intel.tactics(view, *from, *to, *rank, bluff)
             }
         };
         let best_score = candidates
@@ -1210,6 +1245,98 @@ mod tests {
         assert!(is_defensive(&view));
         view.pieces.push(visible(3, Piece::General5Star));
         assert!(!is_defensive(&view), "a Killer remains");
+    }
+
+    fn skirmish(own: Piece) -> PlayerView {
+        PlayerView {
+            version: 1,
+            viewer: Player::White,
+            state: ViewGameState::InProgress {
+                turn: Player::White,
+                pending_draw: None,
+            },
+            pieces: vec![
+                ViewPiece {
+                    id: PieceId(1),
+                    owner: Player::White,
+                    position: Position { row: 3, col: 4 },
+                    piece: MaskedPiece::Visible(own),
+                },
+                ViewPiece {
+                    id: PieceId(2),
+                    owner: Player::Black,
+                    position: Position { row: 4, col: 4 },
+                    piece: MaskedPiece::Hidden { id: PieceId(2) },
+                },
+            ],
+        }
+    }
+
+    fn attack_value(intel: &Intel, own: Piece) -> i32 {
+        intel.tactics(
+            &skirmish(own),
+            Position { row: 3, col: 4 },
+            Position { row: 4, col: 4 },
+            own,
+            false,
+        )
+    }
+
+    fn lost_to_enemy(own: Piece) -> Intel {
+        let mut intel = Intel::default();
+        intel.observe(
+            &skirmish(own),
+            &GameTransition {
+                action: GameAction::Move {
+                    player: Player::White,
+                    from: Position { row: 3, col: 4 },
+                    to: Position { row: 4, col: 4 },
+                },
+                challenge: Some(ChallengeResult::DefenderWins),
+                removed: vec![PieceId(1)],
+                game_over: None,
+            },
+        );
+        intel
+    }
+
+    #[test]
+    fn challenges_narrow_what_an_enemy_piece_can_be() {
+        let intel = lost_to_enemy(Piece::General4Star);
+        let possible = intel.possible(PieceId(2)).expect("learned something");
+        assert!(possible
+            .iter()
+            .all(|piece| matches!(piece, Piece::General5Star | Piece::Spy)));
+        assert!(possible.contains(&Piece::Spy));
+    }
+
+    #[test]
+    fn probers_probe_and_privates_hunt_suspected_spies() {
+        let unknown = Intel::default();
+        assert!(attack_value(&unknown, Piece::Captain) > 0);
+        assert!(attack_value(&unknown, Piece::General5Star) < 0);
+        assert!(attack_value(&unknown, Piece::Flag) < -10);
+
+        let suspect = lost_to_enemy(Piece::General4Star);
+        assert!(attack_value(&suspect, Piece::Private) > 0);
+        assert!(attack_value(&suspect, Piece::Colonel) < 0);
+    }
+
+    #[test]
+    fn weak_pieces_bluff_only_on_bluffing_turns() {
+        let mut view = skirmish(Piece::Sergeant);
+        view.pieces[1].position = Position { row: 5, col: 4 };
+        let approach = |bluff| {
+            Intel::default().tactics(
+                &view,
+                Position { row: 3, col: 4 },
+                Position { row: 4, col: 4 },
+                Piece::Sergeant,
+                bluff,
+            )
+        };
+        assert_eq!(approach(false), 0);
+        assert!(approach(true) > 0);
     }
 
     #[test]
