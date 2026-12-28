@@ -10,7 +10,7 @@ Published crate: [gotg-core on crates.io](https://crates.io/crates/gotg-core).
 
 ```toml
 [dependencies]
-gotg-core = "0.1"
+gotg-core = "0.3"
 ```
 
 ## Example

@@ -10,9 +10,9 @@ Published crate: [gotg-client on crates.io](https://crates.io/crates/gotg-client
 
 ```toml
 [dependencies]
-gotg-client = "0.1"
-gotg-core = "0.1"
-gotg-protocol = "0.1"
+gotg-client = "0.3"
+gotg-core = "0.3"
+gotg-protocol = "0.3"
 ```
 
 ## Start a local session

@@ -10,7 +10,7 @@ Published crate: [gotg-protocol on crates.io](https://crates.io/crates/gotg-prot
 
 ```toml
 [dependencies]
-gotg-protocol = "0.1"
+gotg-protocol = "0.3"
 serde_json = "1"
 ```
 
