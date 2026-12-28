@@ -1761,8 +1761,15 @@ mod tests {
             .iter()
             .filter(|piece| piece.owner == Player::White)
             .all(|piece| matches!(piece.piece, MaskedPiece::Hidden { .. })));
-        assert_eq!(app.screen, Screen::Playing);
-        assert_eq!(app.notice, "Intelligence moved.");
+        // A random opponent reply can even end the game.
+        assert!(matches!(app.screen, Screen::Playing | Screen::Finished));
+        // The opponent is seeded randomly, so its reply may be a challenge.
+        assert!(app.notice.starts_with("Intelligence "), "{}", app.notice);
+        assert!(
+            !app.notice.starts_with("Intelligence stopped"),
+            "{}",
+            app.notice
+        );
     }
 
     #[test]

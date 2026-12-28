@@ -2,7 +2,7 @@
 
 This file records released behavior and meaningful changes prepared for the next release.
 
-## Unreleased
+## `0.3.3`
 
 ### Added
 
