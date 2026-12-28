@@ -2,9 +2,24 @@
 
 This file records released behavior and meaningful changes prepared for the next release.
 
-## Unreleased
+## `0.3.4`
 
-- Standard and Strong remember what challenges reveal about enemy pieces. Probers test unidentified pieces, Privates go after suspected Spies, and weak pieces sometimes advance as a bluff. They also stop attacking unidentified pieces with the Flag. Practice is unchanged.
+### Added
+
+- Standard and Strong remember what challenges reveal about enemy pieces. Probers test unidentified pieces, Privates go after suspected Spies, and weak pieces sometimes advance as a bluff.
+
+### Changed
+
+- AI moves at Standard and Strong differ from `0.3.3`. More agent-versus-agent games reach the 500-step limit. Practice is unchanged.
+
+### Fixed
+
+- Standard and Strong no longer attack unidentified pieces with their Flag.
+
+### Compatibility
+
+- Public Rust APIs from `0.3.3` are unchanged.
+- The wire protocol remains version 3 and the game rules version remains 1.
 
 ## `0.3.3`
 
