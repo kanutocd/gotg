@@ -1,7 +1,7 @@
 use axum::{
     body::Body,
     extract::{
-        ws::{Message, WebSocket, WebSocketUpgrade},
+        ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade},
         Path, Query, State,
     },
     http::{header, HeaderValue, Request, StatusCode},
@@ -13,20 +13,31 @@ use axum::{
 use futures_util::StreamExt;
 use gotg_protocol::{
     ClientMessage, CreateRoomRequest, RoomListResponse, ServerEvent, ServerMessage,
-    PROTOCOL_VERSION,
+    CLOSE_INVALID_CREDENTIALS, PROTOCOL_VERSION,
 };
 use gotg_server::RoomManager;
 use serde::Deserialize;
 use serde_json::json;
-use std::sync::{Arc, Mutex};
-use tokio::{net::TcpListener, sync::mpsc};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::{
+    net::TcpListener,
+    sync::mpsc,
+    time::{interval_at, Instant},
+};
 
 #[derive(Clone)]
 struct AppState {
     rooms: Arc<Mutex<RoomManager>>,
     verbose: bool,
     cors_origins: Vec<String>,
+    /// How often idle sockets are pinged; two unanswered pings drop the socket.
+    ping_interval: Duration,
 }
+
+const PING_INTERVAL: Duration = Duration::from_secs(20);
 
 impl Default for AppState {
     fn default() -> Self {
@@ -34,6 +45,7 @@ impl Default for AppState {
             rooms: Arc::default(),
             verbose: false,
             cors_origins: vec!["*".into()],
+            ping_interval: PING_INTERVAL,
         }
     }
 }
@@ -187,7 +199,7 @@ async fn serve_socket(mut socket: WebSocket, state: AppState, code: String, toke
             },
         )
         .await;
-        let _ = socket.close().await;
+        close_with(&mut socket, CLOSE_INVALID_CREDENTIALS).await;
         return;
     };
     verbose(
@@ -199,16 +211,32 @@ async fn serve_socket(mut socket: WebSocket, state: AppState, code: String, toke
         return;
     }
 
+    let mut ping = interval_at(Instant::now() + state.ping_interval, state.ping_interval);
+    let mut unanswered = 0;
     loop {
         tokio::select! {
+            _ = ping.tick() => {
+                if unanswered >= 2 || socket.send(Message::Ping(Vec::new())).await.is_err() { break; }
+                unanswered += 1;
+            }
             event = receiver.recv() => match event {
                 Some(event) => {
                     verbose(&state, format!("room {code} sent {} to {player:?}", event_name(&event)));
                     if send_event(&mut socket, event).await.is_err() { break; }
                 },
-                None => break,
+                None => {
+                    let reason = state
+                        .rooms
+                        .lock()
+                        .ok()
+                        .and_then(|rooms| rooms.close_code(&code, player, generation));
+                    if let Some(reason) = reason {
+                        close_with(&mut socket, reason).await;
+                    }
+                    break;
+                }
             },
-            incoming = socket.next() => match incoming {
+            incoming = socket.next() => match incoming.inspect(|_| unanswered = 0) {
                 Some(Ok(Message::Text(text))) => {
                     let message = match ClientMessage::decode(&text) {
                         Ok(message) => message,
@@ -238,6 +266,14 @@ async fn serve_socket(mut socket: WebSocket, state: AppState, code: String, toke
         &state,
         format!("player {player:?} disconnected from room {code}"),
     );
+}
+
+async fn close_with(socket: &mut WebSocket, code: u16) {
+    let frame = CloseFrame {
+        code,
+        reason: "".into(),
+    };
+    let _ = socket.send(Message::Close(Some(frame))).await;
 }
 
 fn command_name(command: &gotg_protocol::ClientCommand) -> &'static str {
@@ -371,13 +407,10 @@ fn app(state: AppState) -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use futures_util::SinkExt;
+    use futures_util::{SinkExt, StreamExt};
     use gotg_core::{Player, Position, ROSTER as ARMY};
     use gotg_protocol::{ClientCommand, DeploymentPiece, ViewGameState, PROTOCOL_VERSION};
-    use tokio::{
-        net::TcpListener,
-        time::{timeout, Duration},
-    };
+    use tokio::{net::TcpListener, time::timeout};
     use tokio_tungstenite::{connect_async, tungstenite::Message as ClientWsMessage};
 
     #[tokio::test]
@@ -480,6 +513,7 @@ mod tests {
             rooms: Arc::new(Mutex::new(manager)),
             verbose: false,
             cors_origins: vec!["*".into()],
+            ..AppState::default()
         };
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
@@ -563,5 +597,61 @@ mod tests {
         ));
 
         task.abort();
+    }
+
+    async fn serve(state: AppState) -> std::net::SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app(state)).await });
+        address
+    }
+
+    /// Reads until the socket ends and returns the close code, if one was sent.
+    async fn close_code<S>(socket: &mut S) -> Option<u16>
+    where
+        S: StreamExt<Item = Result<ClientWsMessage, tokio_tungstenite::tungstenite::Error>> + Unpin,
+    {
+        timeout(Duration::from_secs(3), async {
+            while let Some(Ok(message)) = socket.next().await {
+                if let ClientWsMessage::Close(frame) = message {
+                    return frame.map(|frame| frame.code.into());
+                }
+            }
+            None
+        })
+        .await
+        .expect("socket should end")
+    }
+
+    #[tokio::test]
+    async fn sockets_close_with_a_reason_and_silent_peers_are_dropped() {
+        let mut manager = RoomManager::default();
+        let white = manager
+            .create(CreateRoomRequest {
+                version: PROTOCOL_VERSION,
+                first_player: Player::White,
+            })
+            .unwrap();
+        let rooms = Arc::new(Mutex::new(manager));
+        let address = serve(AppState {
+            rooms: Arc::clone(&rooms),
+            ping_interval: Duration::from_millis(100),
+            ..AppState::default()
+        })
+        .await;
+        let url =
+            |token: &str| format!("ws://{address}/rooms/{}/ws?token={token}", white.room_code);
+
+        let (mut rejected, _) = connect_async(url("wrong")).await.unwrap();
+        assert_eq!(close_code(&mut rejected).await, Some(4001));
+
+        let (mut first, _) = connect_async(url(&white.reconnect_token)).await.unwrap();
+        timeout(Duration::from_secs(1), first.next()).await.unwrap();
+        let (mut second, _) = connect_async(url(&white.reconnect_token)).await.unwrap();
+        assert_eq!(close_code(&mut first).await, Some(4002));
+
+        // Not reading means no pongs, so the server gives up on the socket.
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert_eq!(close_code(&mut second).await, None);
     }
 }

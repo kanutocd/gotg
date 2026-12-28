@@ -539,6 +539,10 @@ pub enum NetworkStatus {
     Reconnecting,
     /// The worker stopped and will not retry.
     Disconnected,
+    /// The server rejected the room or token, so the worker stopped.
+    Rejected,
+    /// A newer connection took this seat, so the worker stopped.
+    SeatTaken,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -644,7 +648,21 @@ impl NetworkConnection {
                                         }
                                     }
                                 }
-                                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break 'socket,
+                                Some(Ok(Message::Close(frame))) => {
+                                    let stopped = match frame.map(|frame| u16::from(frame.code)) {
+                                        Some(gotg_protocol::CLOSE_INVALID_CREDENTIALS) => {
+                                            NetworkStatus::Rejected
+                                        }
+                                        Some(gotg_protocol::CLOSE_SEAT_TAKEN) => {
+                                            NetworkStatus::SeatTaken
+                                        }
+                                        _ => break 'socket,
+                                    };
+                                    worker_connected.store(false, Ordering::Release);
+                                    let _ = status_tx.send(stopped);
+                                    return;
+                                }
+                                None | Some(Err(_)) => break 'socket,
                                 Some(Ok(Message::Ping(bytes))) => {
                                     if socket.send(Message::Pong(bytes)).await.is_err() {
                                         break 'socket;

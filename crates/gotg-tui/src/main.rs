@@ -877,6 +877,12 @@ impl App {
                 gotg_client::NetworkStatus::Reconnecting => {
                     "Connection lost. Reconnecting; gameplay is paused.".into()
                 }
+                gotg_client::NetworkStatus::Rejected => {
+                    "The server no longer accepts this room. Create or join a new one.".into()
+                }
+                gotg_client::NetworkStatus::SeatTaken => {
+                    "This seat was opened by another client, so this one stopped.".into()
+                }
                 gotg_client::NetworkStatus::Disconnected => {
                     "Connection worker stopped. Restart the client to rejoin this room.".into()
                 }

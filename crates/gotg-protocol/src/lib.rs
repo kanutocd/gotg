@@ -35,6 +35,11 @@ use thiserror::Error;
 ///
 /// Version 3 adds the redacted completed-match history event.
 pub const PROTOCOL_VERSION: u16 = 3;
+
+/// WebSocket close code: the room or reconnect token is not valid. Do not retry.
+pub const CLOSE_INVALID_CREDENTIALS: u16 = 4001;
+/// WebSocket close code: a newer connection took this seat. Do not retry.
+pub const CLOSE_SEAT_TAKEN: u16 = 4002;
 /// One piece and its destination in a player's submitted deployment.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct DeploymentPiece {

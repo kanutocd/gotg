@@ -2,6 +2,18 @@
 
 This file records released behavior and meaningful changes prepared for the next release.
 
+## Unreleased
+
+### Added
+
+- The server closes sockets with code 4001 (room or token rejected) or 4002 (seat taken by a newer connection), and pings every 20 seconds.
+- `NetworkStatus::Rejected` and `NetworkStatus::SeatTaken`.
+
+### Fixed
+
+- Native clients no longer reconnect in a loop with a rejected token.
+- Reconnecting to a finished match resends the completed history.
+
 ## `0.3.4`
 
 ### Added

@@ -1,10 +1,10 @@
 use gotg_core::{
-    validate_deployment, GameAction, GameError, GameRecorder, PieceId, PlacedPiece, Player,
-    ReplayError,
+    validate_deployment, GameAction, GameError, GameRecorder, GameState, PieceId, PlacedPiece,
+    Player, ReplayError,
 };
 use gotg_protocol::{
     ClientCommand, ClientMessage, CreateRoomRequest, DeploymentPiece, RoomCredentials, ServerEvent,
-    PROTOCOL_VERSION,
+    CLOSE_INVALID_CREDENTIALS, CLOSE_SEAT_TAKEN, PROTOCOL_VERSION,
 };
 use rand::{rngs::OsRng, RngCore};
 use std::collections::{BTreeSet, HashMap};
@@ -166,6 +166,18 @@ impl RoomManager {
         let player_index = index(player);
         room.generations[player_index] = room.generations[player_index].wrapping_add(1);
         let generation = room.generations[player_index];
+        // A player reconnecting to a finished match still needs its history. It is
+        // queued on the channel, so it follows the initial view.
+        if let Some(recorder) = &room.recorder {
+            if matches!(recorder.board().state(), GameState::Finished(_)) {
+                let history = recorder
+                    .record()
+                    .public_history(player)
+                    .map_err(RoomError::History)?;
+                // The channel is new and empty, so there is room for one event.
+                let _ = sender.try_send(ServerEvent::CompletedHistory { history });
+            }
+        }
         room.connections[player_index] = Some(sender);
         room.last_activity = Instant::now();
         let initial = match &room.recorder {
@@ -185,6 +197,17 @@ impl RoomManager {
                 room.connections[i] = None;
             }
         }
+    }
+
+    /// Why the server ended the connection of this generation, if the client
+    /// must not retry.
+    pub fn close_code(&self, code: &str, player: Player, generation: u64) -> Option<u16> {
+        let Some(room) = self.rooms.get(code) else {
+            return Some(CLOSE_INVALID_CREDENTIALS);
+        };
+        let i = index(player);
+        (room.connections[i].is_some() && room.generations[i] != generation)
+            .then_some(CLOSE_SEAT_TAKEN)
     }
 
     pub fn submit(
@@ -874,6 +897,71 @@ mod tests {
                 .err()
                 .map(|error| error.to_string()),
             Some("invalid reconnect token".into())
+        );
+    }
+
+    #[test]
+    fn finished_match_resends_history_and_replaced_seats_are_reported() {
+        let mut manager = RoomManager::default();
+        let white = manager
+            .create(CreateRoomRequest {
+                version: PROTOCOL_VERSION,
+                first_player: Player::White,
+            })
+            .unwrap();
+        let black = manager.join(&white.room_code).unwrap();
+        let code = white.room_code.clone();
+        let (white_tx, _white_rx) = channel(16);
+        let (black_tx, _black_rx) = channel(16);
+        let (_, white_generation, _) = manager
+            .connect(&code, &white.reconnect_token, white_tx)
+            .unwrap();
+        let (_, black_generation, _) = manager
+            .connect(&code, &black.reconnect_token, black_tx)
+            .unwrap();
+        for (player, generation) in [
+            (Player::White, white_generation),
+            (Player::Black, black_generation),
+        ] {
+            let home = if player == Player::White { 0 } else { 5 };
+            let pieces = ARMY
+                .into_iter()
+                .enumerate()
+                .map(|(i, piece)| DeploymentPiece {
+                    piece,
+                    position: Position {
+                        row: home + (i / 9) as u8,
+                        col: (i % 9) as u8,
+                    },
+                })
+                .collect();
+            let deploy = ClientMessage {
+                version: PROTOCOL_VERSION,
+                command: ClientCommand::Deploy { pieces },
+            };
+            manager.submit(&code, player, generation, deploy).unwrap();
+        }
+        let resign = ClientMessage {
+            version: PROTOCOL_VERSION,
+            command: ClientCommand::Resign,
+        };
+        manager
+            .submit(&code, Player::White, white_generation, resign)
+            .unwrap();
+
+        let (tx, mut rx) = channel(16);
+        manager.connect(&code, &white.reconnect_token, tx).unwrap();
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(ServerEvent::CompletedHistory { .. })
+        ));
+        assert_eq!(
+            manager.close_code(&code, Player::White, white_generation),
+            Some(CLOSE_SEAT_TAKEN)
+        );
+        assert_eq!(
+            manager.close_code("NOROOM", Player::White, 1),
+            Some(CLOSE_INVALID_CREDENTIALS)
         );
     }
 }
