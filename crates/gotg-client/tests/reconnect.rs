@@ -18,8 +18,29 @@ fn fake_server(code: u16) -> (String, Arc<AtomicUsize>) {
     let counter = Arc::clone(&sockets);
     std::thread::spawn(move || {
         let (mut http, _) = listener.accept().unwrap();
-        let mut buffer = [0; 2048];
-        let _ = http.read(&mut buffer).unwrap();
+        let mut request = Vec::new();
+        let mut buffer = [0; 512];
+        loop {
+            let read = http.read(&mut buffer).unwrap();
+            assert_ne!(read, 0, "client closed before sending its HTTP request");
+            request.extend_from_slice(&buffer[..read]);
+
+            let Some(header_end) = request.windows(4).position(|bytes| bytes == b"\r\n\r\n") else {
+                continue;
+            };
+            let headers = String::from_utf8_lossy(&request[..header_end]);
+            let content_length = headers
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("content-length")
+                        .then(|| value.trim().parse::<usize>().unwrap())
+                })
+                .unwrap_or(0);
+            if request.len() >= header_end + 4 + content_length {
+                break;
+            }
+        }
         let body = format!(
             r#"{{"version":{},"room_code":"ABCDEF","player":"White","reconnect_token":"t"}}"#,
             gotg_protocol::PROTOCOL_VERSION
