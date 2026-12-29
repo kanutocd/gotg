@@ -52,6 +52,7 @@ pub struct WebGame {
     session: Option<ClientSession>,
     notice: String,
     network_mode: bool,
+    resyncing: bool,
     outgoing: Option<String>,
     last_deployment_player: Option<Player>,
     practice_settings: Option<PracticeSettings>,
@@ -85,6 +86,7 @@ impl WebGame {
             session: None,
             notice: "Choose a first player to begin.".into(),
             network_mode: false,
+            resyncing: false,
             outgoing: None,
             last_deployment_player: None,
             practice_settings: None,
@@ -194,6 +196,7 @@ impl WebGame {
             Player::White
         };
         self.network_mode = true;
+        self.resyncing = false;
         self.setup.deployments = [Vec::with_capacity(21), Vec::with_capacity(21)];
         self.last_deployment_player = None;
         self.practice_settings = None;
@@ -206,6 +209,11 @@ impl WebGame {
         self.session = Some(ClientSession::network(player));
         self.screen = Screen::Deploy(player);
         self.notice = format!("Connected as {player:?}. Deploy privately.");
+    }
+
+    /// Call after a reconnect, before applying the server's first event.
+    pub fn connection_resumed(&mut self) {
+        self.resyncing = true;
     }
 
     /// Starts a reproducible local two-agent demo.
@@ -333,6 +341,19 @@ impl WebGame {
         if let Err(error) = session.receive(message) {
             self.notice = error.to_string();
             return;
+        }
+        if std::mem::take(&mut self.resyncing) {
+            self.notice = "Reconnected.".into();
+            // A deployment sent as the socket dropped never arrived: offer the
+            // kept draft again instead of waiting forever.
+            if let (ClientStatus::DeploymentRequired, Screen::Waiting, Some(draft)) = (
+                session.status(),
+                &self.screen,
+                self.deployment_draft.as_ref(),
+            ) {
+                self.screen = Screen::Deploy(draft.player());
+                self.notice = "Reconnected. Submit your deployment again.".into();
+            }
         }
         match session.status() {
             ClientStatus::InProgress => self.screen = Screen::Playing,
@@ -937,7 +958,10 @@ impl WebGame {
 
     fn submit_deployment(&mut self, player: Player) {
         self.last_deployment_player = Some(player);
-        self.deployment_draft = None;
+        // A network deployment can be lost in transit, so its draft is kept.
+        if !self.network_mode {
+            self.deployment_draft = None;
+        }
         if self.network_mode {
             let message = gotg_protocol::ClientMessage {
                 version: gotg_protocol::PROTOCOL_VERSION,
@@ -1848,5 +1872,23 @@ mod tests {
         mismatched_final.final_view.state =
             ViewGameState::Finished(gotg_core::GameOverReason::Draw);
         assert!(validate_public_history(&mismatched_final).is_err());
+    }
+
+    #[test]
+    fn a_deployment_lost_in_a_dropped_socket_can_be_sent_again() {
+        let mut game = WebGame::new();
+        game.start_network("White");
+        let event =
+            |event| serde_json::to_string(&gotg_protocol::ServerMessage::new(event)).unwrap();
+        game.receive_server(&event(gotg_protocol::ServerEvent::DeploymentRequired));
+        game.random_deploy();
+        game.continue_deployment();
+        assert!(!game.take_outgoing().is_empty());
+
+        game.connection_resumed();
+        game.receive_server(&event(gotg_protocol::ServerEvent::DeploymentRequired));
+        assert!(matches!(game.screen, Screen::Deploy(Player::White)));
+        game.continue_deployment();
+        assert!(!game.take_outgoing().is_empty());
     }
 }

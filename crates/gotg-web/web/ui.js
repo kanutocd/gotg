@@ -1,3 +1,4 @@
+import { createConnection } from "./connection.mjs";
 import init, { WebGame } from "./pkg/gotg_web.js";
 import { createMatchLibrary, MATCH_LIBRARY_KEY } from "./match-library.mjs";
 import {
@@ -31,8 +32,9 @@ let selected = null;
 let selectedDeployment = null;
 let activeDrag = null;
 let suppressClickAfterDrag = false;
-let socket = null;
-let pendingPayload = null;
+let connection = null;
+let hasConnected = false;
+const rejoinStorageKey = "gotg.rejoin.v1";
 let roomCode = new URLSearchParams(window.location.search).get("room") ?? "";
 let showingMatchLibrary = false;
 let replayMatchId = null;
@@ -80,41 +82,76 @@ async function connectNetwork(server, firstPlayer, room) {
     if (!response.ok) throw new Error(`Room request failed (${response.status})`);
     const credentials = await response.json();
     roomCode = credentials.room_code;
-    game.start_network(credentials.player);
-    socket = new WebSocket(`${base.protocol === "https:" ? "wss:" : "ws:"}//${base.host}/rooms/${encodeURIComponent(roomCode)}/ws?token=${encodeURIComponent(credentials.reconnect_token)}`);
-    socket.onopen = () => {
-      if (pendingPayload) {
-        socket.send(pendingPayload);
-        pendingPayload = null;
-      }
-      render();
+    const seat = {
+      server: base.href,
+      room: credentials.room_code,
+      player: credentials.player,
+      token: credentials.reconnect_token,
     };
-    socket.onmessage = (event) => {
-      game.receive_server(event.data);
-      render();
-    };
-    socket.onerror = () => {
-      game.set_notice("WebSocket connection failed.");
-      render();
-    };
-    socket.onclose = () => {
-      if (state().phase !== "finished") {
-        game.set_notice("Connection to the server closed.");
-        render();
-      }
-    };
-    render();
+    remember(seat);
+    openSeat(seat);
   } catch (error) {
     game.set_notice(error.message ?? String(error));
     render();
   }
 }
+// The seat survives a reload of this tab. Storage can be blocked, so every
+// access is optional.
+function remember(seat) {
+  try { sessionStorage.setItem(rejoinStorageKey, JSON.stringify(seat)); } catch {}
+}
+function forget() {
+  try { sessionStorage.removeItem(rejoinStorageKey); } catch {}
+}
+function rememberedSeat() {
+  try { return JSON.parse(sessionStorage.getItem(rejoinStorageKey)); } catch { return null; }
+}
+function openSeat({ server, room, player, token }) {
+  const base = new URL(server);
+  const scheme = base.protocol === "https:" ? "wss:" : "ws:";
+  connection?.close();
+  connection = null;
+  hasConnected = false;
+  roomCode = room;
+  game.start_network(player);
+  connection = createConnection({
+    url: `${scheme}//${base.host}/rooms/${encodeURIComponent(room)}/ws?token=${encodeURIComponent(token)}`,
+    onMessage: (data) => {
+      game.receive_server(data);
+      render();
+    },
+    onState: connectionChanged,
+  });
+  render();
+}
+function connectionChanged(state) {
+  if (state === "reconnecting") {
+    game.take_outgoing();
+    game.set_notice("Connection lost. Reconnecting…");
+  } else if (state === "connected") {
+    // Runs before the first event is applied.
+    if (hasConnected) game.connection_resumed();
+    hasConnected = true;
+  } else if (state === "rejected") {
+    forget();
+    game.set_notice("The server no longer accepts this room. Create or join a new one.");
+  } else if (state === "seat_taken") {
+    game.set_notice("This seat was opened elsewhere, so this page stopped.");
+  }
+  // createConnection reports "connecting" before it has returned.
+  if (state !== "connecting" && state !== "closed") render();
+}
 function flushOutgoing() {
   const payload = game.take_outgoing();
-  if (!payload) return;
-  if (socket?.readyState === WebSocket.OPEN) socket.send(payload);
-  else pendingPayload = payload;
+  if (payload && !connection?.send(payload)) {
+    game.set_notice("Not sent: the connection is not ready.");
+  }
 }
+window.addEventListener("offline", () => connection?.drop());
+window.addEventListener("online", () => connection?.retryNow());
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") connection?.retryNow();
+});
 function fileFor(piece, owner) {
   const code = pieceFiles[piece];
   if (!code) return null;
@@ -305,8 +342,16 @@ function render() {
   if (current.phase !== "deploy") selectedDeployment = null;
   if (current.phase !== "playing") selected = null;
   notice.textContent = current.notice;
-  app.setAttribute("aria-busy", "false");
+  const link = current.network ? connection?.state : null;
+  const syncing = (link === "connecting" || link === "reconnecting") && current.phase !== "finished";
+  app.setAttribute("aria-busy", String(syncing));
+  app.inert = syncing && !showingMatchLibrary;
   if (showingMatchLibrary) { renderMatchLibrary(); return; }
+  if ((link === "rejected" || link === "seat_taken") && current.phase !== "finished") {
+    app.innerHTML = `<section class="handoff"><h2>Disconnected</h2><p>${escapeHtml(current.notice)}</p><button class="primary" id="back">Back to setup</button></section>`;
+    app.querySelector("#back").addEventListener("click", () => window.location.reload());
+    return;
+  }
   if (current.phase === "setup") {
     app.innerHTML = `<section class="setup"><h2>Set up a match</h2><p>Choose hot-seat play, local practice against intelligence, a two-agent demo, or a server-hosted room.</p><div class="controls"><label>First move (every new match)<select id="first-player"><option>White</option><option>Black</option></select></label></div><hr/><h3>Local hot-seat</h3><div class="controls"><button class="primary" id="start">Local hot-seat</button></div><hr/><h3>Practice against intelligence</h3><div class="controls"><label>Play as<select id="practice-side"><option>White</option><option>Black</option></select></label><label>Intelligence level<select id="practice-level"><option value="practice">Practice</option><option value="standard">Standard</option><option value="strong">Strong</option></select></label><label>Decision budget<select id="practice-budget"><option value="1">Quick (1)</option><option value="32" selected>Balanced (32)</option><option value="128">Thorough (128)</option></select></label><button class="primary" id="start-practice">Start practice</button></div><hr/><h3>Watch two agents play</h3><p>Both armies and their ranks are visible in this local demo.</p><div class="controls"><label>White intelligence<select id="demo-white-level"><option value="practice">Practice</option><option value="standard">Standard</option><option value="strong">Strong</option></select></label><label>Black intelligence<select id="demo-black-level"><option value="practice">Practice</option><option value="standard">Standard</option><option value="strong">Strong</option></select></label><label>Decision budget<select id="demo-budget"><option value="1">Quick (1)</option><option value="32" selected>Balanced (32)</option><option value="128">Thorough (128)</option></select></label><button class="primary" id="start-demo">Start demo</button></div><hr/><h3>Network match</h3><div class="controls"><label>Server URL<input id="server-url" type="url" value="${escapeHtml(new URLSearchParams(window.location.search).get("server") ?? window.location.origin)}"/></label><button id="create-room">Create room</button></div><div class="controls"><label>Room code<input id="room-code" value="${escapeHtml(roomCode)}"/></label><button id="join-room">Join room</button></div><hr/><button id="show-match-library">Completed matches</button></section>`;
     const requestedFirst = new URLSearchParams(window.location.search).get("first_player");
@@ -330,6 +375,12 @@ function render() {
       );
       render();
     });
+    const seat = rememberedSeat();
+    if (seat) {
+      app.querySelector(".setup").insertAdjacentHTML("afterbegin", `<div class="controls"><button class="primary" id="rejoin">Rejoin match ${escapeHtml(seat.room)} as ${escapeHtml(seat.player)}</button><button id="forget">Forget it</button></div>`);
+      app.querySelector("#rejoin").addEventListener("click", () => openSeat(seat));
+      app.querySelector("#forget").addEventListener("click", () => { forget(); render(); });
+    }
     app.querySelector("#create-room").addEventListener("click", () => connectNetwork(app.querySelector("#server-url").value, app.querySelector("#first-player").value, ""));
     app.querySelector("#join-room").addEventListener("click", () => connectNetwork(app.querySelector("#server-url").value, app.querySelector("#first-player").value, app.querySelector("#room-code").value));
     app.querySelector("#show-match-library").addEventListener("click", () => { showingMatchLibrary = true; render(); });
@@ -583,7 +634,12 @@ function render() {
       let historyNotice = "";
       if (current.network) {
         try {
-          historyNotice = saveCompletedHistory()
+          const saved = saveCompletedHistory();
+          if (saved) {
+            forget();
+            connection?.close();
+          }
+          historyNotice = saved
             ? "Your redacted match history was saved in this browser."
             : "Waiting for your redacted match history from the server…";
         } catch (problem) {

@@ -13,6 +13,7 @@ This file records released behavior and meaningful changes prepared for the next
 
 - Native clients no longer reconnect in a loop with a rejected token.
 - Reconnecting to a finished match resends the completed history.
+- The browser client reconnects after a dropped socket and offers to rejoin after a reload.
 
 ## `0.3.4`
 
